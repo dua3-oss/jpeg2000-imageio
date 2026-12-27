@@ -1,5 +1,7 @@
 # JPEG 2000 ImageIO
 
+**NOTE: This is in early development stage! No artifact have been released to Maven Central so far.**
+
 A Java 25 ImageIO plugin backed by the [j2k](https://github.com/frames-sg/j2k)
 C ABI through Java's Foreign Function & Memory API. It reads JP2, JPH, and
 raw JPEG 2000/HTJ2K codestreams and writes lossless JP2 from unsigned grayscale
