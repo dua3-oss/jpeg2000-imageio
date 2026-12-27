@@ -1,5 +1,11 @@
 import com.dua3.cabe.processor.Configuration
 import org.gradle.internal.extensions.stdlib.toDefaultLowerCase
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.DigestInputStream
+import java.security.MessageDigest
+import java.util.HexFormat
 
 plugins {
     id("java-library")
@@ -10,15 +16,111 @@ plugins {
     id("idea")
     alias(libs.plugins.jdk)
     alias(libs.plugins.test.logger)
-//    alias(libs.plugins.spotbugs)
+    alias(libs.plugins.spotbugs)
     alias(libs.plugins.cabe)
 }
 
 group = "com.dua3.jpeg2000"
 version = libs.versions.projectVersion.get()
-description = "JPEG 2000 ImageIO library backed by jpeg2000_rs."
+description = "JPEG 2000 ImageIO library backed by j2k."
 
 val jdkVersion = libs.versions.jdkVersion.get().toInt()
+
+@CacheableTask
+abstract class DownloadJ2k : DefaultTask() {
+    @get:Input abstract val url: Property<String>
+    @get:Input abstract val sha256: Property<String>
+    @get:OutputFile abstract val archive: RegularFileProperty
+
+    @TaskAction
+    fun download() {
+        val output = archive.get().asFile.toPath()
+        val source = URI.create(url.get()).toURL().openConnection().apply {
+            connectTimeout = 15_000
+            readTimeout = 60_000
+        }
+        Files.createDirectories(output.parent)
+        val partial = Files.createTempFile(output.parent, "j2k-", ".part")
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            source.getInputStream().use { input ->
+                DigestInputStream(input, digest).use {
+                    Files.copy(it, partial, StandardCopyOption.REPLACE_EXISTING)
+                }
+            }
+            val actual = HexFormat.of().formatHex(digest.digest())
+            check(actual.equals(sha256.get(), ignoreCase = true)) {
+                "SHA-256 mismatch for ${url.get()}: expected ${sha256.get()}, got $actual"
+            }
+            Files.move(partial, output, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(partial)
+        }
+    }
+}
+
+data class J2kPackage(val platform: String, val library: String, val sha256: String, val url: String? = null)
+
+val j2kVersion = libs.versions.j2k.get()
+// Digests from the GitHub release assets for the version above.
+val j2kPackages = mutableListOf(
+    J2kPackage("linux-x86_64", "lib/libj2k.so.1", "0db5049ea306edc0fec71a6a19dd0686cad93046f1c8c83f6e00ea000a62f6ec"),
+    J2kPackage("linux-aarch64", "lib/libj2k.so.1", "c678c8388c983c11d0bfe1856c4ef5caef0832fc145828bcf555f537be9e27c8"),
+    J2kPackage("macos-aarch64", "lib/libj2k.1.dylib", "decdbccda0af61f8c8e2b6fd9dcb81c7d89631374ffb58a6ebfe7631a08b38bb"),
+    J2kPackage("windows-x86_64", "bin/j2k.dll", "0e9395c6ecdbe82f58f7cededfb823e59113d4a2e32b8d1e40a9ce32fef5d0e2"),
+)
+
+// Upstream does not publish a Windows ARM64 package in this release.
+val windowsArmUrl = providers.gradleProperty("j2kWindowsArm64Url").orNull
+val windowsArmDigest = providers.gradleProperty("j2kWindowsArm64Sha256").orNull
+require((windowsArmUrl == null) == (windowsArmDigest == null)) {
+    "Set both j2kWindowsArm64Url and j2kWindowsArm64Sha256 to package Windows ARM64."
+}
+if (windowsArmUrl != null && windowsArmDigest != null) {
+    require(windowsArmDigest.matches(Regex("[0-9a-fA-F]{64}"))) { "Invalid j2kWindowsArm64Sha256" }
+    j2kPackages += J2kPackage("windows-aarch64", "bin/j2k.dll", windowsArmDigest, windowsArmUrl)
+}
+
+val nativePaths = j2kPackages.map { "META-INF/j2k/${it.platform}/${it.library.substringAfterLast('/')}" }
+val nativeResources = tasks.register<Sync>("packageJ2kNatives") {
+    into(layout.buildDirectory.dir("generated/j2k-resources"))
+    includeEmptyDirs = false
+    val paths = nativePaths
+    val outputDir = destinationDir
+    doLast {
+        for (path in paths) {
+            check(outputDir.resolve(path).isFile) { "Missing j2k release library: $path" }
+        }
+    }
+}
+
+for ((platform, library, sha256, url) in j2kPackages) {
+    val windows = platform.startsWith("windows-")
+    val packageName = "j2k-c-$j2kVersion-$platform"
+    val filename = "$packageName.${if (windows) "zip" else "tar.gz"}"
+    val download = tasks.register<DownloadJ2k>("downloadJ2k-$platform") {
+        this.url.set(url ?: "https://github.com/frames-sg/j2k/releases/download/v$j2kVersion/$filename")
+        this.sha256.set(sha256)
+        archive.set(layout.buildDirectory.file("j2k-downloads/$filename"))
+    }
+    val archive = download.flatMap { it.archive }
+    val contents = if (windows) zipTree(archive) else tarTree(archive)
+    nativeResources.configure {
+        dependsOn(download)
+        from(contents) {
+            include("*/$library", "*/LICENSE*", "*/NOTICES.md", "*/licenses/**")
+            eachFile {
+                val entry = relativePath.segments.drop(1).joinToString("/")
+                val target = if (entry == library) library.substringAfterLast('/') else entry
+                path = "META-INF/j2k/$platform/$target"
+            }
+        }
+    }
+}
+
+tasks.processResources {
+    from(nativeResources)
+}
 
 fun isDevelopmentVersion(versionString: String): Boolean {
     val v = versionString.toDefaultLowerCase()
@@ -75,7 +177,7 @@ tasks.compileJava {
 
 tasks.test {
     useJUnitPlatform()
-    jvmArgs("-ea", "-Djava.awt.headless=true")
+    jvmArgs("-ea", "-Djava.awt.headless=true", "--enable-native-access=ALL-UNNAMED")
 }
 
 publishing {

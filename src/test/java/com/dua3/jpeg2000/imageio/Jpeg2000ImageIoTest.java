@@ -1,0 +1,213 @@
+package com.dua3.jpeg2000.imageio;
+
+import org.jspecify.annotations.NullMarked;
+import org.junit.jupiter.api.Test;
+
+import javax.imageio.IIOException;
+import javax.imageio.IIOImage;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageTypeSpecifier;
+import javax.imageio.stream.MemoryCacheImageInputStream;
+import javax.imageio.stream.MemoryCacheImageOutputStream;
+import java.awt.Point;
+import java.awt.Rectangle;
+import java.awt.color.ColorSpace;
+import java.awt.color.ICC_Profile;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.Base64;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+@NullMarked
+class Jpeg2000ImageIoTest {
+    // Raw codestream extracted from the lossless JP2 produced by macOS sips for an 8 x 6 RGB gradient.
+    private static final byte[] CODESTREAM = Base64.getMimeDecoder().decode("""
+            /0//UQAvAAAAAAAIAAAABgAAAAAAAAAAAAAACAAAAAYAAAAAAAAAAAADBwEBBwEBBwEB/1IADAAA
+            AAEBBQQEAAH/XAATIFBYWGBYWGBYWGBYWFhQUFj/ZAARAAFLYWthZHUtdjUuMi4x/5AACgAAAAAA
+            kwAB/5PD6gIGuMD5AIAEwfOBBYCAgICAgMH1AMPtAgACAZjB9QFH4AQEMwbNx+AFH4AQBH4GKMD5
+            wcAdCAz/YwhEwPnBQD4QgA0BAkXD7QKAfCEADQIBt8D5AsHzhoARABv1lKyZDL2wz24sAi7A+QFD
+            6gUAG/QOPy0JOMHzhIfUCBvtp20OPx0l/9k=
+            """);
+
+    @Test
+    void probesRawAndBoxedSignaturesWithoutConsumingInput() throws IOException {
+        var spi = new Jpeg2000ReaderSpi();
+        assertFalse(spi.canDecodeInput("not a stream"));
+        try (var stream = input(new byte[]{1, (byte) 0xff, 0x4f, (byte) 0xff, 0x51})) {
+            stream.seek(1);
+            stream.setBitOffset(3);
+            stream.setByteOrder(ByteOrder.LITTLE_ENDIAN);
+            assertTrue(spi.canDecodeInput(stream));
+            assertEquals(1, stream.getStreamPosition());
+            assertEquals(3, stream.getBitOffset());
+            assertEquals(ByteOrder.LITTLE_ENDIAN, stream.getByteOrder());
+        }
+        try (var stream = input(new byte[]{0, 0, 0, 12, 0x6a, 0x50, 0x20, 0x20, 0x0d, 0x0a, (byte) 0x87, 0x0a})) {
+            assertTrue(spi.canDecodeInput(stream));
+            assertEquals(0, stream.getStreamPosition());
+        }
+        try (var stream = input(new byte[]{(byte) 0xff, 0x4f})) {
+            assertFalse(spi.canDecodeInput(stream));
+            assertEquals(0, stream.getStreamPosition());
+        }
+    }
+
+    @Test
+    void decodesIndependentCodestreamThroughImageIo() throws IOException {
+        var image = ImageIO.read(new ByteArrayInputStream(CODESTREAM));
+        assertNotNull(image);
+        assertEquals(8, image.getWidth());
+        assertEquals(6, image.getHeight());
+        for (int y = 0; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) {
+                assertArrayEquals(expectedPixel(x, y), image.getRaster().getPixel(x, y, (int[]) null));
+            }
+        }
+    }
+
+    @Test
+    void readsRegionWithSubsamplingAndBandMappingIntoSuppliedDestination() throws IOException {
+        var reader = new Jpeg2000ReaderSpi().createReaderInstance();
+        try (var stream = input(CODESTREAM)) {
+            reader.setInput(stream, true);
+            assertEquals(1, reader.getNumImages(false));
+            assertEquals(8, reader.getWidth(0));
+            assertEquals(6, reader.getHeight(0));
+            assertEquals(3, reader.getImageTypes(0).next().getNumBands());
+            var dest = new BufferedImage(5, 4, BufferedImage.TYPE_BYTE_GRAY);
+            var param = reader.getDefaultReadParam();
+            param.setSourceRegion(new Rectangle(1, 1, 6, 5));
+            param.setSourceSubsampling(2, 2, 1, 0);
+            param.setDestinationOffset(new Point(1, 1));
+            param.setDestination(dest);
+            param.setSourceBands(new int[]{2});
+            assertSame(dest, reader.read(0, param));
+            assertEquals(expectedPixel(2, 1)[2], dest.getRaster().getSample(1, 1, 0));
+            assertEquals(expectedPixel(6, 5)[2], dest.getRaster().getSample(3, 3, 0));
+            assertEquals(0, dest.getRaster().getSample(0, 0, 0));
+        } finally {
+            reader.dispose();
+        }
+    }
+
+    @Test
+    void convertsEmbeddedIccProfileAndAcceptsAdvertisedType() throws IOException {
+        var profile = ICC_Profile.getInstance(ColorSpace.CS_LINEAR_RGB).getData();
+        var jp2 = ByteBuffer.allocate(12 + 20 + 8 + 22 + 11 + profile.length + 8 + CODESTREAM.length);
+        jp2.putInt(12).putInt(0x6a502020).putInt(0x0d0a870a); // signature
+        jp2.putInt(20).putInt(0x66747970).putInt(0x6a703220).putInt(0).putInt(0x6a703220); // ftyp
+        jp2.putInt(8 + 22 + 11 + profile.length).putInt(0x6a703268); // jp2h
+        jp2.putInt(22).putInt(0x69686472).putInt(6).putInt(8).putShort((short) 3).putInt(0x07070000); // ihdr
+        jp2.putInt(11 + profile.length).putInt(0x636f6c72).put((byte) 2).putShort((short) 0).put(profile); // colr
+        jp2.putInt(8 + CODESTREAM.length).putInt(0x6a703263).put(CODESTREAM); // jp2c
+
+        var reader = new Jpeg2000ReaderSpi().createReaderInstance();
+        try (var stream = input(jp2.array())) {
+            reader.setInput(stream);
+            var param = reader.getDefaultReadParam();
+            param.setDestinationType(reader.getImageTypes(0).next());
+            var image = reader.read(0, param);
+            assertTrue(image.getColorModel().getColorSpace().isCS_sRGB());
+            var pixel = image.getRaster().getPixel(7, 5, (int[]) null);
+            var linear = expectedPixel(7, 5);
+            var expected = ColorSpace.getInstance(ColorSpace.CS_LINEAR_RGB)
+                    .toRGB(new float[]{linear[0] / 255f, linear[1] / 255f, linear[2] / 255f});
+            for (int c = 0; c < 3; c++) {
+                assertEquals(expected[c] * 255, pixel[c], 1.5);
+            }
+        } finally {
+            reader.dispose();
+        }
+    }
+
+    @Test
+    void rejectsBadInputAndCanBeReused() throws IOException {
+        var reader = new Jpeg2000ReaderSpi().createReaderInstance();
+        try (var broken = input(new byte[]{(byte) 0xff, 0x4f, (byte) 0xff, 0x51}); var valid = input(CODESTREAM)) {
+            assertThrows(IllegalStateException.class, () -> reader.getWidth(0));
+            reader.setInput(broken);
+            assertThrows(IndexOutOfBoundsException.class, () -> reader.getWidth(1));
+            var error = assertThrows(IIOException.class, () -> reader.read(0));
+            assertTrue(error.getMessage().startsWith("j2k open failed"), error::getMessage);
+            assertEquals(0, broken.getStreamPosition());
+            reader.setInput(valid);
+            assertEquals(8, reader.read(0).getWidth());
+        } finally {
+            reader.dispose();
+        }
+    }
+
+    @Test
+    void roundTripsRgbAndSixteenBitGrayLosslessly() throws IOException {
+        for (int type : new int[]{BufferedImage.TYPE_INT_RGB, BufferedImage.TYPE_USHORT_GRAY}) {
+            var source = new BufferedImage(21, 13, type);
+            var raster = source.getRaster();
+            for (int y = 0; y < source.getHeight(); y++) {
+                for (int x = 0; x < source.getWidth(); x++) {
+                    if (type == BufferedImage.TYPE_USHORT_GRAY) {
+                        raster.setSample(x, y, 0, (x * 3011 + y * 7937) & 0xffff);
+                    } else {
+                        source.setRGB(x, y, (x * 0xc333 + y * 0x19b8d) & 0xffffff);
+                    }
+                }
+            }
+            var encoded = new ByteArrayOutputStream();
+            assertTrue(ImageIO.write(source, "JP2", encoded));
+            var decoded = ImageIO.read(new ByteArrayInputStream(encoded.toByteArray()));
+            assertNotNull(decoded);
+            assertEquals(source.getWidth(), decoded.getWidth());
+            assertEquals(source.getHeight(), decoded.getHeight());
+            assertEquals(raster.getNumBands(), decoded.getRaster().getNumBands());
+            for (int y = 0; y < source.getHeight(); y++) {
+                for (int x = 0; x < source.getWidth(); x++) {
+                    assertArrayEquals(raster.getPixel(x, y, (int[]) null), decoded.getRaster().getPixel(x, y, (int[]) null));
+                }
+            }
+        }
+    }
+
+    @Test
+    void writerSupportsCroppingAndRejectsAlpha() throws IOException {
+        var spi = new Jpeg2000WriterSpi();
+        assertFalse(spi.canEncodeImage(ImageTypeSpecifier.createFromBufferedImageType(BufferedImage.TYPE_INT_ARGB)));
+        var source = ImageIO.read(new ByteArrayInputStream(CODESTREAM));
+        assertNotNull(source);
+        var writer = spi.createWriterInstance();
+        var bytes = new ByteArrayOutputStream();
+        try (var stream = new MemoryCacheImageOutputStream(bytes)) {
+            writer.setOutput(stream);
+            var param = writer.getDefaultWriteParam();
+            param.setSourceRegion(new Rectangle(2, 1, 6, 5));
+            param.setSourceSubsampling(2, 2, 0, 1);
+            writer.write(null, new IIOImage(source, null, null), param);
+        } finally {
+            writer.dispose();
+        }
+        var decoded = ImageIO.read(new ByteArrayInputStream(bytes.toByteArray()));
+        assertNotNull(decoded);
+        assertEquals(3, decoded.getWidth());
+        assertEquals(2, decoded.getHeight());
+        assertArrayEquals(expectedPixel(6, 4), decoded.getRaster().getPixel(2, 1, (int[]) null));
+    }
+
+    @Test
+    void includesAllOfficialNativeResources() {
+        for (String resource : new String[]{"windows-x86_64/j2k.dll", "macos-aarch64/libj2k.1.dylib",
+                "linux-x86_64/libj2k.so.1", "linux-aarch64/libj2k.so.1"}) {
+            assertNotNull(Jpeg2000ReaderSpi.class.getResource("/META-INF/j2k/" + resource), resource);
+        }
+    }
+
+    private static MemoryCacheImageInputStream input(byte[] bytes) {
+        return new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes));
+    }
+
+    private static int[] expectedPixel(int x, int y) {
+        return new int[]{30 * x, 45 * y, 64 + 8 * (x + y)};
+    }
+}

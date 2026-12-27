@@ -1,12 +1,11 @@
 # JPEG 2000 ImageIO
 
-A Java ImageIO project for JPEG 2000 decoding using Microsoft's
-[`jpeg2000_rs`](https://github.com/microsoft/jpeg2000_rs) through Java's Foreign
-Function & Memory (FFM) API.
-
-This initial scaffold does not yet provide an ImageIO reader or include native
-libraries. The next milestone is to build native libraries from official upstream
-releases.
+A Java 25 ImageIO plugin backed by the [j2k](https://github.com/frames-sg/j2k)
+C ABI through Java's Foreign Function & Memory API. It reads JP2, JPH, and
+raw JPEG 2000/HTJ2K codestreams and writes lossless JP2 from unsigned grayscale
+or sRGB images without alpha. The reader preserves native sample precision for
+ordinary inputs and uses j2k's eight-bit sRGB conversion for supported embedded
+ICC profiles. ImageIO metadata objects are not exposed.
 
 ## Build
 
@@ -16,4 +15,34 @@ Install JDK 25, then run the Gradle wrapper from this directory:
 ./gradlew build
 ```
 
-No Rust toolchain or private Maven credentials are required for this scaffold.
+Gradle downloads and checksums the upstream C packages pinned in
+`gradle/version.toml` and `build.gradle.kts`. The JAR includes the shared
+libraries and upstream license notices for Linux x64 and ARM64, macOS ARM64,
+and Windows x64. No Rust toolchain is needed for a default build.
+
+The pinned upstream release does not ship a Windows ARM64 DLL. On Windows ARM,
+use an x64 JVM under emulation, or provide a compatible ARM64 package built
+from the same release. The optional ZIP should mirror the upstream layout
+(`j2k-c-<version>-windows-aarch64/bin/j2k.dll`, with license files under the
+same top-level directory). Include it with:
+
+```sh
+./gradlew build -Pj2kWindowsArm64Url="$ZIP_URL" -Pj2kWindowsArm64Sha256="$ZIP_SHA256"
+```
+
+## Use
+
+Put the JAR and its dependencies on the classpath or module path. ImageIO
+discovers the providers automatically. Enable native access for
+`com.dua3.jpeg2000.imageio` on the module path or `ALL-UNNAMED` on the
+classpath using `--enable-native-access`.
+
+```java
+BufferedImage image = ImageIO.read(new File("input.jp2"));
+ImageIO.write(image, "JP2", new File("lossless.jp2"));
+```
+
+The plugin extracts the library for the running JVM's architecture to
+`java.io.tmpdir`, which must permit native library loading. Native error details
+are reported in `IIOException` and at `DEBUG` through the Log4j 2 API; native
+decode warning flags are logged at `WARN`. Applications choose the logging backend.
