@@ -3,6 +3,7 @@ import com.dua3.gradle.jdkprovider.resolver.JdkResolver
 import com.dua3.gradle.jdkprovider.types.JdkQuery
 import com.dua3.gradle.jdkprovider.types.JdkQueryBuilder
 import com.dua3.gradle.jdkprovider.types.VersionSpec
+import org.gradle.external.javadoc.StandardJavadocDocletOptions
 import org.gradle.internal.extensions.stdlib.toDefaultLowerCase
 import org.gradle.nativeplatform.platform.internal.DefaultNativePlatform
 import org.gradle.process.ExecOperations
@@ -17,6 +18,7 @@ import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.time.Duration
 import java.util.HexFormat
+import java.util.zip.ZipFile
 import javax.inject.Inject
 
 plugins {
@@ -47,6 +49,7 @@ object Meta {
 }
 
 val projectVersion = libs.versions.projectVersion.get()
+val j2kVersion = libs.versions.j2k.get()
 group = Meta.GROUP
 version = projectVersion
 description = Meta.DESCRIPTION
@@ -100,72 +103,88 @@ abstract class DownloadJ2k : DefaultTask() {
     }
 }
 
-data class J2kPackage(val platform: String, val library: String, val sha256: String, val url: String? = null)
+data class J2kPackage(val platform: String, val library: String, val sha256: String)
 
-val j2kVersion = libs.versions.j2k.get()
 // Digests from the GitHub release assets for the version above.
-val j2kPackages = mutableListOf(
+val j2kPackages = listOf(
     J2kPackage("linux-x86_64", "lib/libj2k.so.1", "0db5049ea306edc0fec71a6a19dd0686cad93046f1c8c83f6e00ea000a62f6ec"),
-    J2kPackage("linux-aarch64", "lib/libj2k.so.1", "c678c8388c983c11d0bfe1856c4ef5caef0832fc145828bcf555f537be9e27c8"),
     J2kPackage("macos-aarch64", "lib/libj2k.1.dylib", "decdbccda0af61f8c8e2b6fd9dcb81c7d89631374ffb58a6ebfe7631a08b38bb"),
     J2kPackage("windows-x86_64", "bin/j2k.dll", "0e9395c6ecdbe82f58f7cededfb823e59113d4a2e32b8d1e40a9ce32fef5d0e2"),
 )
 
-// Upstream does not publish a Windows ARM64 package in this release.
-val windowsArmUrl = providers.gradleProperty("j2kWindowsArm64Url").orNull
-val windowsArmDigest = providers.gradleProperty("j2kWindowsArm64Sha256").orNull
-require((windowsArmUrl == null) == (windowsArmDigest == null)) {
-    "Set both j2kWindowsArm64Url and j2kWindowsArm64Sha256 to package Windows ARM64."
-}
-if (windowsArmUrl != null && windowsArmDigest != null) {
-    require(windowsArmDigest.matches(Regex("[0-9a-fA-F]{64}"))) { "Invalid j2kWindowsArm64Sha256" }
-    j2kPackages += J2kPackage("windows-aarch64", "bin/j2k.dll", windowsArmDigest, windowsArmUrl)
-}
+fun nativeArtifactId(platform: String) = "${project.name}-natives-$platform"
 
-val nativePaths = j2kPackages.map { "META-INF/j2k/${it.platform}/${it.library.substringAfterLast('/')}" }
-val nativeResources = tasks.register<Sync>("packageJ2kNatives") {
-    group = "native"
-    description = "Packages the J2K native libraries and license notices as JAR resources."
-    into(layout.buildDirectory.dir("generated/j2k-resources"))
-    includeEmptyDirs = false
-    val paths = nativePaths
-    val outputDir = destinationDir
-    doLast {
-        for (path in paths) {
-            check(outputDir.resolve(path).isFile) { "Missing j2k release library: $path" }
-        }
-    }
-}
-
-for ((platform, library, sha256, url) in j2kPackages) {
+val nativeJars = j2kPackages.associate { (platform, library, sha256) ->
     val windows = platform.startsWith("windows-")
     val packageName = "j2k-c-$j2kVersion-$platform"
     val filename = "$packageName.${if (windows) "zip" else "tar.gz"}"
     val download = tasks.register<DownloadJ2k>("downloadJ2k-$platform") {
         group = "native"
         description = "Verifies or downloads the J2K native archive for $platform."
-        this.url.set(url ?: "https://github.com/frames-sg/j2k/releases/download/v$j2kVersion/$filename")
+        url.set("https://github.com/frames-sg/j2k/releases/download/v$j2kVersion/$filename")
         this.sha256.set(sha256)
         archive.set(layout.buildDirectory.file("j2k-downloads/$filename"))
     }
     val archive = download.flatMap { it.archive }
     val contents = if (windows) zipTree(archive) else tarTree(archive)
-    nativeResources.configure {
+    val resourceDir = "META-INF/j2k/$platform"
+    val libraryName = library.substringAfterLast('/')
+    val jar = tasks.register<Jar>("packageJ2kNatives-$platform") {
+        group = "native"
+        description = "Packages the J2K library and license notices for $platform in a resource JAR."
+        archiveBaseName.set(nativeArtifactId(platform))
+        archiveVersion.set(j2kVersion)
+        includeEmptyDirs = false
+        // Cabe adds instrumented Java classes to Jar tasks in this project.
+        exclude("**/*.class")
+        manifest.attributes("Automatic-Module-Name" to "com.dua3.jpeg2000.imageio.natives.${platform.replace('-', '.')}")
         dependsOn(download)
         from(contents) {
             include("*/$library", "*/LICENSE*", "*/NOTICES.md", "*/licenses/**")
             eachFile {
                 val entry = relativePath.segments.drop(1).joinToString("/")
-                val target = if (entry == library) library.substringAfterLast('/') else entry
-                path = "META-INF/j2k/$platform/$target"
+                val target = if (entry == library) libraryName else entry
+                path = "$resourceDir/$target"
+            }
+        }
+        doLast {
+            ZipFile(archiveFile.get().asFile).use {
+                check(it.getEntry("$resourceDir/$libraryName") != null) {
+                    "Missing j2k release library for $platform: $library"
+                }
+                check(it.entries().asSequence().none { entry -> entry.name.endsWith(".class") }) {
+                    "Native resource JAR for $platform contains Java classes"
+                }
             }
         }
     }
+    platform to jar
 }
 
-tasks.processResources {
-    from(nativeResources)
+val packageJ2kNatives = tasks.register("packageJ2kNatives") {
+    group = "native"
+    description = "Builds the resource JARs for all distributed J2K platforms."
+    dependsOn(nativeJars.values)
 }
+
+tasks.assemble {
+    dependsOn(packageJ2kNatives)
+}
+
+val nativeTestHost = DefaultNativePlatform.getCurrentOperatingSystem()
+val hostOs = when {
+    nativeTestHost.isMacOsX -> "macos"
+    nativeTestHost.isWindows -> "windows"
+    nativeTestHost.isLinux -> "linux"
+    else -> "unsupported"
+}
+val hostArch = when (providers.systemProperty("os.arch").orNull) {
+    "amd64", "x86_64" -> "x86_64"
+    "arm64", "aarch64" -> "aarch64"
+    else -> "unsupported"
+}
+val hostNativeJar = nativeJars["$hostOs-$hostArch"]?.flatMap { it.archiveFile }
+val libraryJar = tasks.jar.flatMap { it.archiveFile }
 
 fun isDevelopmentVersion(versionString: String): Boolean {
     val v = versionString.toDefaultLowerCase()
@@ -189,6 +208,14 @@ java {
 
     withJavadocJar()
     withSourcesJar()
+}
+
+tasks.javadoc {
+    (options as StandardJavadocDocletOptions).addBooleanOption("-no-fonts", true)
+}
+
+tasks.named<Jar>("javadocJar") {
+    exclude("**/*.class")
 }
 
 tasks.withType<Jar>().configureEach {
@@ -228,11 +255,13 @@ tasks.withType<ProcessResources>().configureEach {
 
 tasks.compileJava {
     options.compilerArgs.addAll(listOf("-Xlint:deprecation", "-Xlint:-module"))
-    options.javaModuleVersion.set(project.version.toString())
+    options.javaModuleVersion.set(projectVersion)
 }
 
 tasks.test {
     useJUnitPlatform()
+    classpath = files(sourceSets.test.get().output, libraryJar, configurations.testRuntimeClasspath)
+    hostNativeJar?.let { classpath += files(it) }
     jvmArgs("-ea", "-Djava.awt.headless=true", "--enable-native-access=ALL-UNNAMED")
 }
 
@@ -315,9 +344,9 @@ val libericaNikHome = layout.dir(providers.provider {
 })
 
 val nativeTestSource = layout.projectDirectory.dir("src/nativeTest")
-val nativeTestHost = DefaultNativePlatform.getCurrentOperatingSystem()
-val libraryJar = tasks.jar.flatMap { it.archiveFile }
 val buildNativeTestConsumer = tasks.register<BuildNativeTestConsumer>("buildNativeTestConsumer") {
+    group = "verification"
+    description = "Builds the native ImageIO round-trip test consumer for the host platform."
     nikHome.set(libericaNikHome)
     nikHome.finalizeValueOnRead()
     javaSource.set(nativeTestSource.file("java/com/dua3/jpeg2000/nativetest/NativeImageRoundTrip.java"))
@@ -325,14 +354,15 @@ val buildNativeTestConsumer = tasks.register<BuildNativeTestConsumer>("buildNati
     if (nativeTestHost.isMacOsX) {
         awtMarkerSource.set(nativeTestSource.file("c/awt_lwawt_stub.c"))
     }
-    // The Maven publication uses this JAR. Keep the library's class and resource directories off the image classpath.
+    // Use the same split JARs as a Maven consumer.
     consumerClasspath.from(libraryJar, configurations.runtimeClasspath)
+    hostNativeJar?.let { consumerClasspath.from(it) }
     outputDirectory.set(layout.buildDirectory.dir("native-test/consumer"))
 }
 
 tasks.register<Exec>("nativeImageTest") {
     group = "verification"
-    description = "Link the published JAR into a Liberica NIK shared library and verify JPEG 2000 round tripping."
+    description = "Links the Java and host resource JARs into a Liberica NIK shared library and verifies JPEG 2000 round tripping."
     dependsOn(buildNativeTestConsumer)
 
     val consumer = buildNativeTestConsumer.flatMap { it.outputDirectory }
@@ -366,6 +396,64 @@ tasks.named("prepareKotlinBuildScriptModel") {
 
 val stagingDirectory = layout.buildDirectory.dir("staging-deploy/$projectVersion")
 
+// Maven Central expects sources and Javadoc JARs even for resource-only artifacts.
+val nativeDocumentation = listOf("sources", "javadoc").map { classifier ->
+    tasks.register<Jar>("native-${classifier}Jar") {
+        group = "build"
+        description = "Packages the README for the native resource publications' $classifier artifact."
+        archiveBaseName.set("${project.name}-natives")
+        archiveVersion.set(j2kVersion)
+        archiveClassifier.set(classifier)
+        exclude("**/*.class")
+        from("README.md")
+    }
+}
+
+fun MavenPom.describe(artifact: String, summary: String) {
+    name.set(artifact)
+    description.set(summary)
+    url.set(Meta.SCM)
+    inceptionYear.set(Meta.INCEPTION_YEAR)
+
+    licenses {
+        license {
+            name.set(Meta.LICENSE_NAME)
+            url.set(Meta.LICENSE_URL)
+        }
+    }
+
+    developers {
+        developer {
+            id.set(Meta.DEVELOPER_ID)
+            name.set(Meta.DEVELOPER_NAME)
+            email.set(Meta.DEVELOPER_EMAIL)
+            organization.set(Meta.ORGANIZATION_NAME)
+            organizationUrl.set(Meta.ORGANIZATION_URL)
+        }
+    }
+
+    scm {
+        connection.set("scm:git:${Meta.SCM}")
+        developerConnection.set("scm:git:${Meta.SCM}")
+        url.set(Meta.SCM)
+    }
+}
+
+class BomDependencyManagement(private val groupId: String, private val versions: Map<String, String>) : Action<XmlProvider> {
+    override fun execute(xml: XmlProvider) {
+        val dependencies = xml.asNode().appendNode("dependencyManagement").appendNode("dependencies")
+        for ((artifact, version) in versions) {
+            val dependency = dependencies.appendNode("dependency")
+            dependency.appendNode("groupId", groupId)
+            dependency.appendNode("artifactId", artifact)
+            dependency.appendNode("version", version)
+        }
+    }
+}
+
+val managedVersions = mapOf(project.name to projectVersion) +
+    nativeJars.keys.associate { nativeArtifactId(it) to j2kVersion }
+
 publishing {
     repositories {
         maven {
@@ -377,43 +465,31 @@ publishing {
     publications {
         create<MavenPublication>("maven") {
             from(components["java"])
-            pom {
-                name.set(project.name)
-                description.set(Meta.DESCRIPTION)
-                url.set(Meta.SCM)
-                inceptionYear.set(Meta.INCEPTION_YEAR)
-
-                licenses {
-                    license {
-                        name.set(Meta.LICENSE_NAME)
-                        url.set(Meta.LICENSE_URL)
-                    }
-                }
-
-                developers {
-                    developer {
-                        id.set(Meta.DEVELOPER_ID)
-                        name.set(Meta.DEVELOPER_NAME)
-                        email.set(Meta.DEVELOPER_EMAIL)
-                        organization.set(Meta.ORGANIZATION_NAME)
-                        organizationUrl.set(Meta.ORGANIZATION_URL)
-                    }
-                }
-
-                scm {
-                    connection.set("scm:git:${Meta.SCM}")
-                    developerConnection.set("scm:git:${Meta.SCM}")
-                    url.set(Meta.SCM)
-                }
+            pom.describe(artifactId, Meta.DESCRIPTION)
+        }
+        for ((platform, jar) in nativeJars) {
+            create<MavenPublication>("natives-$platform") {
+                artifactId = nativeArtifactId(platform)
+                version = j2kVersion
+                artifact(jar)
+                nativeDocumentation.forEach { artifact(it) }
+                pom.describe(artifactId, "J2K native library and license notices for $platform.")
             }
+        }
+        create<MavenPublication>("bom") {
+            artifactId = "${project.name}-bom"
+            version = projectVersion
+            pom.describe(artifactId, "Compatible versions of the JPEG 2000 ImageIO Java and native artifacts.")
+            pom.packaging = "pom"
+            pom.withXml(BomDependencyManagement(Meta.GROUP, managedVersions))
         }
     }
 }
 
 tasks.register("publishToStagingDirectory") {
     group = "publishing"
-    description = "Publish the library to a local staging repository for JReleaser."
-    dependsOn("publishMavenPublicationToStagingDirectoryRepository")
+    description = "Publishes the Java JAR, native resource JARs, and BOM to a local staging repository for JReleaser."
+    dependsOn("publishAllPublicationsToStagingDirectoryRepository")
 }
 
 jreleaser {

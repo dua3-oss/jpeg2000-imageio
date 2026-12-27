@@ -18,9 +18,12 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.URISyntaxException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.file.Path;
 import java.util.Objects;
+import java.util.jar.JarFile;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -199,10 +202,10 @@ class Jpeg2000ImageIoTest {
     }
 
     @Test
-    void includesAllOfficialNativeResources() {
-        for (String resource : new String[]{"windows-x86_64/j2k.dll", "macos-aarch64/libj2k.1.dylib",
-                "linux-x86_64/libj2k.so.1", "linux-aarch64/libj2k.so.1"}) {
-            assertNotNull(Jpeg2000ReaderSpi.class.getResource("/META-INF/j2k/" + resource), resource);
+    void javaJarDoesNotBundleNativeResources() throws IOException, URISyntaxException {
+        var location = Jpeg2000ReaderSpi.class.getProtectionDomain().getCodeSource().getLocation();
+        try (var jar = new JarFile(Path.of(location.toURI()).toFile())) {
+            assertFalse(jar.stream().anyMatch(entry -> entry.getName().startsWith("META-INF/j2k/")));
         }
     }
 

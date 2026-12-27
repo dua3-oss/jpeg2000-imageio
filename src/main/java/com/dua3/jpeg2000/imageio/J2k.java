@@ -72,16 +72,20 @@ final class J2k {
                 default -> "unsupported";
             };
             var platform = os.startsWith("windows") ? "windows" : os.startsWith("mac") ? "macos" : os;
-            var name = switch (platform + "-" + arch) {
-                case "windows-x86_64", "windows-aarch64" -> "j2k.dll";
+            var target = platform + "-" + arch;
+            var name = switch (target) {
+                case "windows-x86_64" -> "j2k.dll";
                 case "macos-aarch64" -> "libj2k.1.dylib";
-                case "linux-x86_64", "linux-aarch64" -> "libj2k.so.1";
+                case "linux-x86_64" -> "libj2k.so.1";
                 default -> "";
             };
-            var target = platform + "-" + arch;
-            try (var resource = J2k.class.getResourceAsStream("/META-INF/j2k/" + target + "/" + name)) {
-                if (name.isEmpty() || resource == null) {
-                    throw new IIOException("No j2k native library is bundled for " + target);
+            if (name.isEmpty()) {
+                return new Loaded(null, new IIOException("Unsupported j2k platform: " + target));
+            }
+            try (var resource = J2k.class.getClassLoader().getResourceAsStream("META-INF/j2k/" + target + "/" + name)) {
+                if (resource == null) {
+                    throw new IIOException("Missing j2k native library for " + target
+                            + "; add jpeg2000-imageio-natives-" + target + " to the runtime classpath or resolve it on the module path");
                 }
                 var dir = Files.createTempDirectory("jpeg2000-imageio-");
                 var file = dir.resolve(name);
