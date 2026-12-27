@@ -16,9 +16,11 @@ Install JDK 25, then run the Gradle wrapper from this directory:
 ```
 
 Gradle downloads and checksums the upstream C packages pinned in
-`gradle/version.toml` and `build.gradle.kts`. The JAR includes the shared
-libraries and upstream license notices for Linux x64 and ARM64, macOS ARM64,
-and Windows x64. No Rust toolchain is needed for a default build.
+`gradle/version.toml` and `build.gradle.kts`. It reuses archives in
+`build/j2k-downloads` that match their published SHA-256 checksums and warns
+before replacing a mismatched archive. The JAR includes the shared libraries
+and upstream license notices for Linux x64 and ARM64, macOS ARM64, and Windows
+x64. No Rust toolchain is needed for a default build.
 
 The pinned upstream release does not ship a Windows ARM64 DLL. On Windows ARM,
 use an x64 JVM under emulation, or provide a compatible ARM64 package built

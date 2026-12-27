@@ -1,7 +1,9 @@
 import com.dua3.cabe.processor.Configuration
 import org.gradle.internal.extensions.stdlib.toDefaultLowerCase
+import java.io.OutputStream
 import java.net.URI
 import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.DigestInputStream
 import java.security.MessageDigest
@@ -26,7 +28,7 @@ description = "JPEG 2000 ImageIO library backed by j2k."
 
 val jdkVersion = libs.versions.jdkVersion.get().toInt()
 
-@CacheableTask
+@UntrackedTask(because = "The local archive is reused only after checking its SHA-256 digest")
 abstract class DownloadJ2k : DefaultTask() {
     @get:Input abstract val url: Property<String>
     @get:Input abstract val sha256: Property<String>
@@ -35,6 +37,15 @@ abstract class DownloadJ2k : DefaultTask() {
     @TaskAction
     fun download() {
         val output = archive.get().asFile.toPath()
+        val expected = sha256.get()
+        if (Files.exists(output)) {
+            val actual = sha256Of(output)
+            if (actual.equals(expected, ignoreCase = true)) {
+                return
+            }
+            logger.warn("SHA-256 mismatch for $output: expected $expected, got $actual; re-downloading")
+        }
+
         val source = URI.create(url.get()).toURL().openConnection().apply {
             connectTimeout = 15_000
             readTimeout = 60_000
@@ -42,20 +53,25 @@ abstract class DownloadJ2k : DefaultTask() {
         Files.createDirectories(output.parent)
         val partial = Files.createTempFile(output.parent, "j2k-", ".part")
         try {
-            val digest = MessageDigest.getInstance("SHA-256")
             source.getInputStream().use { input ->
-                DigestInputStream(input, digest).use {
-                    Files.copy(it, partial, StandardCopyOption.REPLACE_EXISTING)
-                }
+                Files.copy(input, partial, StandardCopyOption.REPLACE_EXISTING)
             }
-            val actual = HexFormat.of().formatHex(digest.digest())
-            check(actual.equals(sha256.get(), ignoreCase = true)) {
-                "SHA-256 mismatch for ${url.get()}: expected ${sha256.get()}, got $actual"
+            val actual = sha256Of(partial)
+            check(actual.equals(expected, ignoreCase = true)) {
+                "SHA-256 mismatch for ${url.get()}: expected $expected, got $actual"
             }
             Files.move(partial, output, StandardCopyOption.REPLACE_EXISTING)
         } finally {
             Files.deleteIfExists(partial)
         }
+    }
+
+    private fun sha256Of(path: Path): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        DigestInputStream(Files.newInputStream(path), digest).use { input ->
+            input.transferTo(OutputStream.nullOutputStream())
+        }
+        return HexFormat.of().formatHex(digest.digest())
     }
 }
 
@@ -83,6 +99,8 @@ if (windowsArmUrl != null && windowsArmDigest != null) {
 
 val nativePaths = j2kPackages.map { "META-INF/j2k/${it.platform}/${it.library.substringAfterLast('/')}" }
 val nativeResources = tasks.register<Sync>("packageJ2kNatives") {
+    group = "native"
+    description = "Packages the J2K native libraries and license notices as JAR resources."
     into(layout.buildDirectory.dir("generated/j2k-resources"))
     includeEmptyDirs = false
     val paths = nativePaths
@@ -99,6 +117,8 @@ for ((platform, library, sha256, url) in j2kPackages) {
     val packageName = "j2k-c-$j2kVersion-$platform"
     val filename = "$packageName.${if (windows) "zip" else "tar.gz"}"
     val download = tasks.register<DownloadJ2k>("downloadJ2k-$platform") {
+        group = "native"
+        description = "Verifies or downloads the J2K native archive for $platform."
         this.url.set(url ?: "https://github.com/frames-sg/j2k/releases/download/v$j2kVersion/$filename")
         this.sha256.set(sha256)
         archive.set(layout.buildDirectory.file("j2k-downloads/$filename"))
@@ -166,8 +186,13 @@ dependencies {
 }
 
 tasks.withType<JavaCompile>().configureEach {
+    group = group ?: "build"
     options.encoding = "UTF-8"
     options.release.set(jdkVersion)
+}
+
+tasks.withType<ProcessResources>().configureEach {
+    group = group ?: "build"
 }
 
 tasks.compileJava {
@@ -178,6 +203,21 @@ tasks.compileJava {
 tasks.test {
     useJUnitPlatform()
     jvmArgs("-ea", "-Djava.awt.headless=true", "--enable-native-access=ALL-UNNAMED")
+}
+
+for ((component, extension) in mapOf("Module" to "iml", "Project" to "ipr", "Workspace" to "iws")) {
+    tasks.named("idea$component") {
+        group = "IDE"
+    }
+    tasks.named("cleanIdea$component") {
+        group = "IDE"
+        description = "Deletes the generated IntelliJ IDEA .$extension file."
+    }
+}
+
+tasks.named("prepareKotlinBuildScriptModel") {
+    group = "IDE"
+    description = "Prepares the Kotlin build script model for IDE import."
 }
 
 publishing {
