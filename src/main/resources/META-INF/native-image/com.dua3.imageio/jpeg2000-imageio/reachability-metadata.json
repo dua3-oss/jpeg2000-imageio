@@ -1,0 +1,20 @@
+{
+  "resources": [
+    {"glob": "META-INF/j2k/linux-*/libj2k.so.1"},
+    {"glob": "META-INF/j2k/macos-*/libj2k.1.dylib"},
+    {"glob": "META-INF/j2k/windows-*/j2k.dll"}
+  ],
+  "foreign": {
+    "downcalls": [
+      {"returnType": "int", "parameterTypes": []},
+      {"returnType": "int", "parameterTypes": ["void*", "size_t", "void*", "void*", "void*"]},
+      {"returnType": "int", "parameterTypes": ["void*", "void*"]},
+      {"returnType": "int", "parameterTypes": ["void*", "void*", "void*"]},
+      {"returnType": "int", "parameterTypes": ["void*", "void*", "void*", "void*"]},
+      {"returnType": "int", "parameterTypes": ["void*", "void*", "void*", "size_t", "size_t", "void*"]},
+      {"returnType": "int", "parameterTypes": ["void*", "void*", "void*", "size_t", "size_t", "void*", "void*"]},
+      {"returnType": "int", "parameterTypes": ["void*", "size_t", "void*", "void*", "void*", "void*"]},
+      {"returnType": "void", "parameterTypes": ["void*", "size_t"]}
+    ]
+  }
+}

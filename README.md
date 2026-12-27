@@ -51,6 +51,18 @@ The plugin extracts the library for the running JVM's architecture to
 are reported in `IIOException` and at `DEBUG` through the Log4j 2 API; native
 decode warning flags are logged at `WARN`. Applications choose the logging backend.
 
+## Native Image
+
+The Maven JAR carries the Native Image metadata for the bundled j2k libraries
+and their FFM downcalls. Native consumers can use the standard ImageIO API.
+
+Run `./gradlew nativeImageTest` on a platform with a bundled j2k library and
+the C toolchain required by Liberica NIK. Gradle resolves the Java 25 NIK,
+builds a shared library from a separate consumer of the publication JAR, and
+links it into a C test program. The test decodes an independent JPEG 2000
+codestream and checks every pixel before and after writing a lossless JP2.
+On macOS, the test supplies the AWT loader marker required by Liberica NIK.
+
 ## Publishing
 
 Set a release version in `gradle/version.toml` before preparing a Maven Central

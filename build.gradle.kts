@@ -1,5 +1,12 @@
 import com.dua3.cabe.processor.Configuration
+import com.dua3.gradle.jdkprovider.resolver.JdkResolver
+import com.dua3.gradle.jdkprovider.types.JdkQuery
+import com.dua3.gradle.jdkprovider.types.JdkQueryBuilder
+import com.dua3.gradle.jdkprovider.types.VersionSpec
 import org.gradle.internal.extensions.stdlib.toDefaultLowerCase
+import org.gradle.nativeplatform.platform.internal.DefaultNativePlatform
+import org.gradle.process.ExecOperations
+import org.gradle.work.DisableCachingByDefault
 import org.jreleaser.model.Active
 import java.io.OutputStream
 import java.net.URI
@@ -8,7 +15,9 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.DigestInputStream
 import java.security.MessageDigest
+import java.time.Duration
 import java.util.HexFormat
+import javax.inject.Inject
 
 plugins {
     id("java-library")
@@ -225,6 +234,119 @@ tasks.compileJava {
 tasks.test {
     useJUnitPlatform()
     jvmArgs("-ea", "-Djava.awt.headless=true", "--enable-native-access=ALL-UNNAMED")
+}
+
+@DisableCachingByDefault(because = "The build uses the host C toolchain and system libraries")
+abstract class BuildNativeTestConsumer @Inject constructor(
+    private val execOperations: ExecOperations,
+    private val fileSystemOperations: FileSystemOperations
+) : DefaultTask() {
+    @get:Internal abstract val nikHome: DirectoryProperty
+    @get:InputFile val nikRelease: Provider<RegularFile> get() = nikHome.file("release")
+    @get:InputFile abstract val javaSource: RegularFileProperty
+    @get:InputFile abstract val runnerSource: RegularFileProperty
+    @get:Optional @get:InputFile abstract val awtMarkerSource: RegularFileProperty
+    @get:Classpath abstract val consumerClasspath: ConfigurableFileCollection
+    @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun build() {
+        val host = DefaultNativePlatform.getCurrentOperatingSystem()
+        val nikBin = nikHome.dir("bin").get().asFile
+        val output = outputDirectory.get().asFile
+        val classes = output.resolve("classes")
+        val imageName = "jpeg2000_probe"
+        val javac = if (host.isWindows) "javac.exe" else "javac"
+        val nativeImage = if (host.isWindows) "native-image.cmd" else "native-image"
+
+        fileSystemOperations.delete { delete(output) }
+        Files.createDirectories(classes.toPath())
+
+        execOperations.exec {
+            commandLine(nikBin.resolve(javac), "--add-modules", "org.graalvm.nativeimage",
+                "-d", classes, javaSource.get().asFile)
+        }
+        execOperations.exec {
+            workingDir(output)
+            val classpath = "$classes${File.pathSeparator}${consumerClasspath.asPath}"
+            commandLine(nikBin.resolve(nativeImage), "--shared", "--no-fallback", "-Ob",
+                "-cp", classpath, "-o", imageName)
+        }
+
+        val source = runnerSource.get().asFile
+        execOperations.exec {
+            workingDir(output)
+            if (host.isWindows) {
+                commandLine("cl", "/nologo", "/W4", "/I.", source, "$imageName.lib", "/Fe:roundtrip.exe")
+            } else {
+                val library = if (host.isMacOsX) "$imageName.dylib" else "$imageName.so"
+                commandLine("cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", output,
+                    source, output.resolve(library), "-Xlinker", "-rpath", "-Xlinker", output, "-o", "roundtrip")
+            }
+        }
+
+        awtMarkerSource.orNull?.let { marker ->
+            val loaderMarker = output.resolve("libawt_lwawt.dylib")
+            if (!loaderMarker.exists()) {
+                execOperations.exec {
+                    commandLine("cc", "-dynamiclib", marker.asFile, "-o", loaderMarker)
+                }
+            }
+        }
+    }
+}
+
+// Use the same Liberica NIK Standard selection as doc-app's native editor build.
+val offline = gradle.startParameter.isOffline
+val libericaNikHome = layout.dir(providers.provider {
+    val query = JdkQueryBuilder.builder()
+        .versionSpec(VersionSpec.parse(jdkVersion.toString()))
+        .vendorSpec(JvmVendorSpec.BELLSOFT)
+        .nativeImageCapable(true)
+        .javaFxBundled(false)
+        .build()
+    val resolver = object : JdkResolver() {
+        override fun findDiscoPackages(query: JdkQuery) = super.findDiscoPackages(query)
+            .filter { it.filename().startsWith("bellsoft-liberica-vm-openjdk") }
+    }
+    resolver.resolve(query, offline).orElseThrow {
+        GradleException("No matching BellSoft Liberica NIK Standard installation for Java $jdkVersion")
+    }.jdkHome().toFile()
+})
+
+val nativeTestSource = layout.projectDirectory.dir("src/nativeTest")
+val nativeTestHost = DefaultNativePlatform.getCurrentOperatingSystem()
+val libraryJar = tasks.jar.flatMap { it.archiveFile }
+val buildNativeTestConsumer = tasks.register<BuildNativeTestConsumer>("buildNativeTestConsumer") {
+    nikHome.set(libericaNikHome)
+    nikHome.finalizeValueOnRead()
+    javaSource.set(nativeTestSource.file("java/com/dua3/jpeg2000/nativetest/NativeImageRoundTrip.java"))
+    runnerSource.set(nativeTestSource.file("c/roundtrip.c"))
+    if (nativeTestHost.isMacOsX) {
+        awtMarkerSource.set(nativeTestSource.file("c/awt_lwawt_stub.c"))
+    }
+    // The Maven publication uses this JAR. Keep the library's class and resource directories off the image classpath.
+    consumerClasspath.from(libraryJar, configurations.runtimeClasspath)
+    outputDirectory.set(layout.buildDirectory.dir("native-test/consumer"))
+}
+
+tasks.register<Exec>("nativeImageTest") {
+    group = "verification"
+    description = "Link the published JAR into a Liberica NIK shared library and verify JPEG 2000 round tripping."
+    dependsOn(buildNativeTestConsumer)
+
+    val consumer = buildNativeTestConsumer.flatMap { it.outputDirectory }
+    val input = layout.projectDirectory.file("src/test/resources/com/dua3/jpeg2000/imageio/gradient.j2k").asFile
+    val output = layout.buildDirectory.file("native-test/roundtrip.jp2").get().asFile
+    val runner = consumer.get().file(if (nativeTestHost.isWindows) "roundtrip.exe" else "roundtrip").asFile
+    inputs.dir(consumer)
+    inputs.file(input)
+    outputs.file(output)
+    outputs.upToDateWhen { false }
+    timeout.set(Duration.ofMinutes(1))
+
+    workingDir(consumer.get().asFile)
+    commandLine(runner, input, output)
 }
 
 for ((component, extension) in mapOf("Module" to "iml", "Project" to "ipr", "Workspace" to "iws")) {

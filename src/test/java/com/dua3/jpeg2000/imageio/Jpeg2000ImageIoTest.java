@@ -17,22 +17,25 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.util.Base64;
+import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 @NullMarked
 class Jpeg2000ImageIoTest {
     // Raw codestream extracted from the lossless JP2 produced by macOS sips for an 8 x 6 RGB gradient.
-    private static final byte[] CODESTREAM = Base64.getMimeDecoder().decode("""
-            /0//UQAvAAAAAAAIAAAABgAAAAAAAAAAAAAACAAAAAYAAAAAAAAAAAADBwEBBwEBBwEB/1IADAAA
-            AAEBBQQEAAH/XAATIFBYWGBYWGBYWGBYWFhQUFj/ZAARAAFLYWthZHUtdjUuMi4x/5AACgAAAAAA
-            kwAB/5PD6gIGuMD5AIAEwfOBBYCAgICAgMH1AMPtAgACAZjB9QFH4AQEMwbNx+AFH4AQBH4GKMD5
-            wcAdCAz/YwhEwPnBQD4QgA0BAkXD7QKAfCEADQIBt8D5AsHzhoARABv1lKyZDL2wz24sAi7A+QFD
-            6gUAG/QOPy0JOMHzhIfUCBvtp20OPx0l/9k=
-            """);
+    private static final byte[] CODESTREAM = loadCodestream();
+
+    private static byte[] loadCodestream() {
+        try (var resource = Objects.requireNonNull(Jpeg2000ImageIoTest.class.getResourceAsStream("gradient.j2k"))) {
+            return resource.readAllBytes();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
 
     @Test
     void probesRawAndBoxedSignaturesWithoutConsumingInput() throws IOException {
