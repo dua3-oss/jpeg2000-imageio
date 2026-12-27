@@ -1,0 +1,1 @@
+rootProject.name = "jpeg2000-fat-jar"

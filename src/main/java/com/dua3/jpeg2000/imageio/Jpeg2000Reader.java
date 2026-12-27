@@ -24,12 +24,14 @@ import java.util.Iterator;
 import java.util.List;
 
 final class Jpeg2000Reader extends ImageReader {
+    private final int workers;
     private byte @Nullable [] encoded;
     private J2k.@Nullable Size size;
     private @Nullable ImageTypeSpecifier imageType;
 
-    Jpeg2000Reader(Jpeg2000ReaderSpi provider) {
+    Jpeg2000Reader(Jpeg2000ReaderSpi provider, int workers) {
         super(provider);
+        this.workers = workers;
     }
 
     @Override
@@ -79,7 +81,7 @@ final class Jpeg2000Reader extends ImageReader {
             bytes = buffer.toByteArray();
             encoded = bytes;
         }
-        return api.open(bytes, arena);
+        return api.open(bytes, arena, workers);
     }
 
     private J2k.Size size(int index) throws IOException {

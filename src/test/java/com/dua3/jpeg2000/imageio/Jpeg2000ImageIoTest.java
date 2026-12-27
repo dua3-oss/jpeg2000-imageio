@@ -1,12 +1,16 @@
 package com.dua3.jpeg2000.imageio;
 
+import org.apache.logging.log4j.LogManager;
 import org.jspecify.annotations.NullMarked;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import javax.imageio.IIOException;
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageTypeSpecifier;
+import javax.imageio.spi.ImageReaderSpi;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 import javax.imageio.stream.MemoryCacheImageOutputStream;
 import java.awt.Point;
@@ -19,10 +23,16 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URISyntaxException;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Objects;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
 import java.util.jar.JarFile;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -64,6 +74,7 @@ class Jpeg2000ImageIoTest {
     }
 
     @Test
+    @Tag("native")
     void decodesIndependentCodestreamThroughImageIo() throws IOException {
         var image = ImageIO.read(new ByteArrayInputStream(CODESTREAM));
         assertNotNull(image);
@@ -77,6 +88,7 @@ class Jpeg2000ImageIoTest {
     }
 
     @Test
+    @Tag("native")
     void readsRegionWithSubsamplingAndBandMappingIntoSuppliedDestination() throws IOException {
         var reader = new Jpeg2000ReaderSpi().createReaderInstance();
         try (var stream = input(CODESTREAM)) {
@@ -102,6 +114,7 @@ class Jpeg2000ImageIoTest {
     }
 
     @Test
+    @Tag("native")
     void convertsEmbeddedIccProfileAndAcceptsAdvertisedType() throws IOException {
         var profile = ICC_Profile.getInstance(ColorSpace.CS_LINEAR_RGB).getData();
         var jp2 = ByteBuffer.allocate(12 + 20 + 8 + 22 + 11 + profile.length + 8 + CODESTREAM.length);
@@ -132,6 +145,7 @@ class Jpeg2000ImageIoTest {
     }
 
     @Test
+    @Tag("native")
     void rejectsBadInputAndCanBeReused() throws IOException {
         var reader = new Jpeg2000ReaderSpi().createReaderInstance();
         try (var broken = input(new byte[]{(byte) 0xff, 0x4f, (byte) 0xff, 0x51}); var valid = input(CODESTREAM)) {
@@ -149,6 +163,7 @@ class Jpeg2000ImageIoTest {
     }
 
     @Test
+    @Tag("native")
     void roundTripsRgbAndSixteenBitGrayLosslessly() throws IOException {
         for (int type : new int[]{BufferedImage.TYPE_INT_RGB, BufferedImage.TYPE_USHORT_GRAY}) {
             var source = new BufferedImage(21, 13, type);
@@ -178,6 +193,7 @@ class Jpeg2000ImageIoTest {
     }
 
     @Test
+    @Tag("native")
     void writerSupportsCroppingAndRejectsAlpha() throws IOException {
         var spi = new Jpeg2000WriterSpi();
         assertFalse(spi.canEncodeImage(ImageTypeSpecifier.createFromBufferedImageType(BufferedImage.TYPE_INT_ARGB)));
@@ -206,6 +222,78 @@ class Jpeg2000ImageIoTest {
         var location = Jpeg2000ReaderSpi.class.getProtectionDomain().getCodeSource().getLocation();
         try (var jar = new JarFile(Path.of(location.toURI()).toFile())) {
             assertFalse(jar.stream().anyMatch(entry -> entry.getName().startsWith("META-INF/j2k/")));
+        }
+    }
+
+    @Test
+    void missingSidecarFailsClosed(@TempDir Path directory) throws Exception {
+        var config = NativeLoadConfig.current();
+        var failure = isolatedLoadFailure(directory);
+        assertTrue(failure.contains(directory.toString()), () -> failure);
+        assertTrue(failure.contains(config.platform()), () -> failure);
+        assertTrue(failure.contains(config.filename()), () -> failure);
+        assertTrue(failure.contains("missing"), () -> failure);
+        assertTrue(failure.contains("download-j2k.sh"), () -> failure);
+        assertTrue(failure.contains("--enable-native-access"), () -> failure);
+    }
+
+    @Test
+    @Tag("native")
+    void invalidFirstSidecarDoesNotFallBack(@TempDir Path directory) throws Exception {
+        var config = NativeLoadConfig.current();
+        var relative = Path.of("natives", config.platform(), config.filename());
+        var bad = directory.resolve(relative);
+        Files.createDirectories(Objects.requireNonNull(bad.getParent()));
+        Files.writeString(bad, "Not a shared library");
+        var fixture = Path.of(Jpeg2000ReaderSpi.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        Files.copy(fixture.resolveSibling(relative), directory.resolve(config.filename()));
+        var failure = isolatedLoadFailure(directory);
+        assertTrue(failure.contains(bad + ": permission denied or unloadable"), () -> failure);
+        assertTrue(failure.contains("refusing fallback"), () -> failure);
+    }
+
+    private static String isolatedLoadFailure(Path directory) throws Exception {
+        var source = Jpeg2000ReaderSpi.class.getProtectionDomain().getCodeSource().getLocation();
+        var jar = directory.resolve("wrapper.jar");
+        Files.copy(Path.of(source.toURI()), jar);
+        URL[] classpath = {jar.toUri().toURL(), LogManager.class.getProtectionDomain().getCodeSource().getLocation()};
+        try (var loader = new URLClassLoader(classpath, ClassLoader.getPlatformClassLoader());
+             var stream = input(CODESTREAM)) {
+            var spi = (ImageReaderSpi) loader.loadClass(Jpeg2000ReaderSpi.class.getName()).getConstructor().newInstance();
+            var reader = spi.createReaderInstance();
+            try {
+                reader.setInput(stream);
+                var failure = assertThrows(IIOException.class, () -> reader.read(0));
+                assertEquals("J2kNativeLoadException", failure.getClass().getSimpleName());
+                return failure.getMessage();
+            } finally {
+                reader.dispose();
+            }
+        }
+    }
+
+    @Test
+    @Tag("native")
+    void decodesConcurrentlyWithOneWorkerPerDecoder() throws Exception {
+        assertThrows(IllegalArgumentException.class, () -> new Jpeg2000ReaderSpi(-1));
+        assertThrows(IllegalArgumentException.class, () -> new Jpeg2000ReaderSpi(65));
+        var spi = new Jpeg2000ReaderSpi(1);
+        var decodes = new ArrayList<Callable<int[]>>();
+        for (int i = 0; i < 12; i++) {
+            decodes.add(() -> {
+                var reader = spi.createReaderInstance();
+                try (var stream = input(CODESTREAM)) {
+                    reader.setInput(stream);
+                    return reader.read(0).getRaster().getPixel(7, 5, (int[]) null);
+                } finally {
+                    reader.dispose();
+                }
+            });
+        }
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            for (var result : pool.invokeAll(decodes)) {
+                assertArrayEquals(expectedPixel(7, 5), result.get());
+            }
         }
     }
 

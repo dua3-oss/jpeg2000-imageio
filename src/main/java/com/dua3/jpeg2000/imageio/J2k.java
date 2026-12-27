@@ -16,8 +16,7 @@ import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.nio.ByteOrder;
-import java.nio.file.Files;
-import java.util.Locale;
+import java.util.Objects;
 
 final class J2k {
     static final int MAX_BYTES = 512 * 1024 * 1024;
@@ -41,7 +40,7 @@ final class J2k {
     private final MethodHandle encode;
     private final MethodHandle free;
 
-    private J2k(SymbolLookup library) throws IIOException {
+    J2k(SymbolLookup library) throws IIOException {
         int abi = call(bind(library, "j2k_abi_version", FunctionDescriptor.of(ValueLayout.JAVA_INT)));
         if (abi != ABI_VERSION) {
             throw new IIOException("Unsupported j2k C ABI version: " + abi);
@@ -65,48 +64,25 @@ final class J2k {
         private static final Loaded RESULT = load();
 
         private static Loaded load() {
-            var os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-            var arch = switch (System.getProperty("os.arch", "").toLowerCase(Locale.ROOT)) {
-                case "amd64", "x86_64" -> "x86_64";
-                case "arm64", "aarch64" -> "aarch64";
-                default -> "unsupported";
-            };
-            var platform = os.startsWith("windows") ? "windows" : os.startsWith("mac") ? "macos" : os;
-            var target = platform + "-" + arch;
-            var name = switch (target) {
-                case "windows-x86_64" -> "j2k.dll";
-                case "macos-aarch64" -> "libj2k.1.dylib";
-                case "linux-x86_64" -> "libj2k.so.1";
-                default -> "";
-            };
-            if (name.isEmpty()) {
-                return new Loaded(null, new IIOException("Unsupported j2k platform: " + target));
-            }
-            try (var resource = J2k.class.getClassLoader().getResourceAsStream("META-INF/j2k/" + target + "/" + name)) {
-                if (resource == null) {
-                    throw new IIOException("Missing j2k native library for " + target
-                            + "; add jpeg2000-imageio-natives-" + target + " to the runtime classpath or resolve it on the module path");
-                }
-                var dir = Files.createTempDirectory("jpeg2000-imageio-");
-                var file = dir.resolve(name);
-                dir.toFile().deleteOnExit();
-                file.toFile().deleteOnExit();
-                Files.copy(resource, file);
-                return new Loaded(new J2k(SymbolLookup.libraryLookup(file, Arena.global())), null);
-            } catch (IOException | IllegalArgumentException | IllegalCallerException | LinkageError e) {
+            try {
+                return new Loaded(NativeLibraryLoader.load(NativeLoadConfig.current()), null);
+            } catch (J2kNativeLoadException e) {
                 return new Loaded(null, e);
+            } catch (RuntimeException | LinkageError e) {
+                return new Loaded(null, new J2kNativeLoadException("Cannot resolve the j2k native installation: " + e, e));
             }
         }
     }
 
-    private record Loaded(@Nullable J2k api, @Nullable Throwable error) {}
+    private record Loaded(@Nullable J2k api, @Nullable J2kNativeLoadException error) {}
 
-    static J2k api() throws IIOException {
+    static J2k api() throws J2kNativeLoadException {
         var loaded = Library.RESULT;
-        if (loaded.api() == null) {
-            throw new IIOException("Cannot load j2k: " + loaded.error(), loaded.error());
+        var error = loaded.error();
+        if (error != null) {
+            throw new J2kNativeLoadException(error.getMessage(), error.getCause());
         }
-        return loaded.api();
+        return Objects.requireNonNull(loaded.api());
     }
 
     private static MethodHandle bind(SymbolLookup library, String name, FunctionDescriptor desc) throws IIOException {
@@ -146,12 +122,17 @@ final class J2k {
         }
     }
 
-    Decoder open(byte[] data, Arena arena) throws IIOException {
+    Decoder open(byte[] data, Arena arena, int workers) throws IIOException {
         var handle = arena.allocate(ValueLayout.ADDRESS);
         var error = arena.allocate(ERROR_BYTES, 4);
         try (var input = Arena.ofConfined()) {
             var bytes = input.allocateFrom(ValueLayout.JAVA_BYTE, data);
-            check(call(open, bytes, bytes.byteSize(), MemorySegment.NULL, handle, error), error, "open");
+            var options = MemorySegment.NULL;
+            if (workers != 0) {
+                options = struct(input, 32); // j2k_open_options
+                options.set(ValueLayout.JAVA_INT, 24, workers);
+            }
+            check(call(open, bytes, bytes.byteSize(), options, handle, error), error, "open");
         }
         return new Decoder(handle, error);
     }

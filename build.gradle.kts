@@ -9,16 +9,8 @@ import org.gradle.nativeplatform.platform.internal.DefaultNativePlatform
 import org.gradle.process.ExecOperations
 import org.gradle.work.DisableCachingByDefault
 import org.jreleaser.model.Active
-import java.io.OutputStream
-import java.net.URI
 import java.nio.file.Files
-import java.nio.file.Path
-import java.nio.file.StandardCopyOption
-import java.security.DigestInputStream
-import java.security.MessageDigest
 import java.time.Duration
-import java.util.HexFormat
-import java.util.zip.ZipFile
 import javax.inject.Inject
 
 plugins {
@@ -56,121 +48,6 @@ description = Meta.DESCRIPTION
 
 val jdkVersion = libs.versions.jdkVersion.get().toInt()
 
-@UntrackedTask(because = "The local archive is reused only after checking its SHA-256 digest")
-abstract class DownloadJ2k : DefaultTask() {
-    @get:Input abstract val url: Property<String>
-    @get:Input abstract val sha256: Property<String>
-    @get:OutputFile abstract val archive: RegularFileProperty
-
-    @TaskAction
-    fun download() {
-        val output = archive.get().asFile.toPath()
-        val expected = sha256.get()
-        if (Files.exists(output)) {
-            val actual = sha256Of(output)
-            if (actual.equals(expected, ignoreCase = true)) {
-                return
-            }
-            logger.warn("SHA-256 mismatch for $output: expected $expected, got $actual; re-downloading")
-        }
-
-        val source = URI.create(url.get()).toURL().openConnection().apply {
-            connectTimeout = 15_000
-            readTimeout = 60_000
-        }
-        Files.createDirectories(output.parent)
-        val partial = Files.createTempFile(output.parent, "j2k-", ".part")
-        try {
-            source.getInputStream().use { input ->
-                Files.copy(input, partial, StandardCopyOption.REPLACE_EXISTING)
-            }
-            val actual = sha256Of(partial)
-            check(actual.equals(expected, ignoreCase = true)) {
-                "SHA-256 mismatch for ${url.get()}: expected $expected, got $actual"
-            }
-            Files.move(partial, output, StandardCopyOption.REPLACE_EXISTING)
-        } finally {
-            Files.deleteIfExists(partial)
-        }
-    }
-
-    private fun sha256Of(path: Path): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        DigestInputStream(Files.newInputStream(path), digest).use { input ->
-            input.transferTo(OutputStream.nullOutputStream())
-        }
-        return HexFormat.of().formatHex(digest.digest())
-    }
-}
-
-data class J2kPackage(val platform: String, val library: String, val sha256: String)
-
-// Digests from the GitHub release assets for the version above.
-val j2kPackages = listOf(
-    J2kPackage("linux-x86_64", "lib/libj2k.so.1", "0db5049ea306edc0fec71a6a19dd0686cad93046f1c8c83f6e00ea000a62f6ec"),
-    J2kPackage("macos-aarch64", "lib/libj2k.1.dylib", "decdbccda0af61f8c8e2b6fd9dcb81c7d89631374ffb58a6ebfe7631a08b38bb"),
-    J2kPackage("windows-x86_64", "bin/j2k.dll", "0e9395c6ecdbe82f58f7cededfb823e59113d4a2e32b8d1e40a9ce32fef5d0e2"),
-)
-
-fun nativeArtifactId(platform: String) = "${project.name}-natives-$platform"
-
-val nativeJars = j2kPackages.associate { (platform, library, sha256) ->
-    val windows = platform.startsWith("windows-")
-    val packageName = "j2k-c-$j2kVersion-$platform"
-    val filename = "$packageName.${if (windows) "zip" else "tar.gz"}"
-    val download = tasks.register<DownloadJ2k>("downloadJ2k-$platform") {
-        group = "native"
-        description = "Verifies or downloads the J2K native archive for $platform."
-        url.set("https://github.com/frames-sg/j2k/releases/download/v$j2kVersion/$filename")
-        this.sha256.set(sha256)
-        archive.set(layout.buildDirectory.file("j2k-downloads/$filename"))
-    }
-    val archive = download.flatMap { it.archive }
-    val contents = if (windows) zipTree(archive) else tarTree(archive)
-    val resourceDir = "META-INF/j2k/$platform"
-    val libraryName = library.substringAfterLast('/')
-    val jar = tasks.register<Jar>("packageJ2kNatives-$platform") {
-        group = "native"
-        description = "Packages the J2K library and license notices for $platform in a resource JAR."
-        archiveBaseName.set(nativeArtifactId(platform))
-        archiveVersion.set(j2kVersion)
-        includeEmptyDirs = false
-        // Cabe adds instrumented Java classes to Jar tasks in this project.
-        exclude("**/*.class")
-        manifest.attributes("Automatic-Module-Name" to "com.dua3.jpeg2000.imageio.natives.${platform.replace('-', '.')}")
-        dependsOn(download)
-        from(contents) {
-            include("*/$library", "*/LICENSE*", "*/NOTICES.md", "*/licenses/**")
-            eachFile {
-                val entry = relativePath.segments.drop(1).joinToString("/")
-                val target = if (entry == library) libraryName else entry
-                path = "$resourceDir/$target"
-            }
-        }
-        doLast {
-            ZipFile(archiveFile.get().asFile).use {
-                check(it.getEntry("$resourceDir/$libraryName") != null) {
-                    "Missing j2k release library for $platform: $library"
-                }
-                check(it.entries().asSequence().none { entry -> entry.name.endsWith(".class") }) {
-                    "Native resource JAR for $platform contains Java classes"
-                }
-            }
-        }
-    }
-    platform to jar
-}
-
-val packageJ2kNatives = tasks.register("packageJ2kNatives") {
-    group = "native"
-    description = "Builds the resource JARs for all distributed J2K platforms."
-    dependsOn(nativeJars.values)
-}
-
-tasks.assemble {
-    dependsOn(packageJ2kNatives)
-}
-
 val nativeTestHost = DefaultNativePlatform.getCurrentOperatingSystem()
 val hostOs = when {
     nativeTestHost.isMacOsX -> "macos"
@@ -181,9 +58,17 @@ val hostOs = when {
 val hostArch = when (providers.systemProperty("os.arch").orNull) {
     "amd64", "x86_64" -> "x86_64"
     "arm64", "aarch64" -> "aarch64"
-    else -> "unsupported"
+    else -> providers.systemProperty("os.arch").get()
 }
-val hostNativeJar = nativeJars["$hostOs-$hostArch"]?.flatMap { it.archiveFile }
+val hostPlatform = "$hostOs-$hostArch"
+val libraryName = when (hostOs) {
+    "macos" -> "libj2k.1.dylib"
+    "linux" -> "libj2k.so.1"
+    "windows" -> "j2k.dll"
+    else -> "unavailable"
+}
+val downloadedLibrary = layout.projectDirectory.file("bin/$hostPlatform/$libraryName")
+val sidecarDirectory = "natives/$hostPlatform"
 val libraryJar = tasks.jar.flatMap { it.archiveFile }
 
 fun isDevelopmentVersion(versionString: String): Boolean {
@@ -258,11 +143,43 @@ tasks.compileJava {
     options.javaModuleVersion.set(projectVersion)
 }
 
-tasks.test {
-    useJUnitPlatform()
-    classpath = files(sourceSets.test.get().output, libraryJar, configurations.testRuntimeClasspath)
-    hostNativeJar?.let { classpath += files(it) }
+fun installTestFixture(task: String, includeNative: Boolean) = tasks.register<Sync>("install${task}Fixture") {
+    val library = downloadedLibrary.asFile
+    val downloadHint = "Missing $library. Run ./download-j2k.sh --j2kversion $j2kVersion first."
+    val sidecars = sidecarDirectory
+    group = "verification"
+    description = "Installs the Java JAR${if (includeNative) " and the pre-downloaded j2k library" else ""} for $task."
+    from(libraryJar)
+    into(layout.buildDirectory.dir("jvm-test/$task"))
+    if (includeNative) {
+        from(library) { into(sidecars) }
+        doFirst { check(library.isFile) { downloadHint } }
+    }
+}
+
+fun Test.useTestInstallation(install: TaskProvider<Sync>) {
+    val installation = install.map { it.destinationDir }
+    dependsOn(install, tasks.testClasses)
+    inputs.dir(installation)
+    val testJar = libraryJar.flatMap { jar -> installation.map { it.resolve(jar.asFile.name) } }
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = files(sourceSets.test.get().output, testJar, configurations.testRuntimeClasspath)
     jvmArgs("-ea", "-Djava.awt.headless=true", "--enable-native-access=ALL-UNNAMED")
+}
+
+val unitFixture = installTestFixture("Test", includeNative = false)
+val nativeFixture = installTestFixture("NativeTest", includeNative = true)
+
+tasks.test {
+    useJUnitPlatform { excludeTags("native") }
+    useTestInstallation(unitFixture)
+}
+
+tasks.register<Test>("nativeTest") {
+    group = "verification"
+    description = "Runs JVM codec tests with the pre-downloaded j2k library for the current platform."
+    useJUnitPlatform { includeTags("native") }
+    useTestInstallation(nativeFixture)
 }
 
 @DisableCachingByDefault(because = "The build uses the host C toolchain and system libraries")
@@ -276,6 +193,8 @@ abstract class BuildNativeTestConsumer @Inject constructor(
     @get:InputFile abstract val runnerSource: RegularFileProperty
     @get:Optional @get:InputFile abstract val awtMarkerSource: RegularFileProperty
     @get:Classpath abstract val consumerClasspath: ConfigurableFileCollection
+    @get:InputFile abstract val nativeLibrary: RegularFileProperty
+    @get:Input abstract val nativeDirectory: Property<String>
     @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
 
     @TaskAction
@@ -290,6 +209,10 @@ abstract class BuildNativeTestConsumer @Inject constructor(
 
         fileSystemOperations.delete { delete(output) }
         Files.createDirectories(classes.toPath())
+        fileSystemOperations.copy {
+            from(nativeLibrary)
+            into(output.resolve(nativeDirectory.get()))
+        }
 
         execOperations.exec {
             commandLine(nikBin.resolve(javac), "--add-modules", "org.graalvm.nativeimage",
@@ -298,7 +221,7 @@ abstract class BuildNativeTestConsumer @Inject constructor(
         execOperations.exec {
             workingDir(output)
             val classpath = "$classes${File.pathSeparator}${consumerClasspath.asPath}"
-            commandLine(nikBin.resolve(nativeImage), "--shared", "--no-fallback", "-Ob",
+            commandLine(nikBin.resolve(nativeImage), "--shared", "--no-fallback", "-Ob", "--enable-native-access=ALL-UNNAMED",
                 "-cp", classpath, "-o", imageName)
         }
 
@@ -354,15 +277,15 @@ val buildNativeTestConsumer = tasks.register<BuildNativeTestConsumer>("buildNati
     if (nativeTestHost.isMacOsX) {
         awtMarkerSource.set(nativeTestSource.file("c/awt_lwawt_stub.c"))
     }
-    // Use the same split JARs as a Maven consumer.
     consumerClasspath.from(libraryJar, configurations.runtimeClasspath)
-    hostNativeJar?.let { consumerClasspath.from(it) }
+    nativeLibrary.set(downloadedLibrary)
+    nativeDirectory.set(sidecarDirectory)
     outputDirectory.set(layout.buildDirectory.dir("native-test/consumer"))
 }
 
 tasks.register<Exec>("nativeImageTest") {
     group = "verification"
-    description = "Links the Java and host resource JARs into a Liberica NIK shared library and verifies JPEG 2000 round tripping."
+    description = "Verifies JPEG 2000 round tripping from a Liberica NIK shared library with an installed sidecar."
     dependsOn(buildNativeTestConsumer)
 
     val consumer = buildNativeTestConsumer.flatMap { it.outputDirectory }
@@ -396,19 +319,6 @@ tasks.named("prepareKotlinBuildScriptModel") {
 
 val stagingDirectory = layout.buildDirectory.dir("staging-deploy/$projectVersion")
 
-// Maven Central expects sources and Javadoc JARs even for resource-only artifacts.
-val nativeDocumentation = listOf("sources", "javadoc").map { classifier ->
-    tasks.register<Jar>("native-${classifier}Jar") {
-        group = "build"
-        description = "Packages the README for the native resource publications' $classifier artifact."
-        archiveBaseName.set("${project.name}-natives")
-        archiveVersion.set(j2kVersion)
-        archiveClassifier.set(classifier)
-        exclude("**/*.class")
-        from("README.md")
-    }
-}
-
 fun MavenPom.describe(artifact: String, summary: String) {
     name.set(artifact)
     description.set(summary)
@@ -439,21 +349,6 @@ fun MavenPom.describe(artifact: String, summary: String) {
     }
 }
 
-class BomDependencyManagement(private val groupId: String, private val versions: Map<String, String>) : Action<XmlProvider> {
-    override fun execute(xml: XmlProvider) {
-        val dependencies = xml.asNode().appendNode("dependencyManagement").appendNode("dependencies")
-        for ((artifact, version) in versions) {
-            val dependency = dependencies.appendNode("dependency")
-            dependency.appendNode("groupId", groupId)
-            dependency.appendNode("artifactId", artifact)
-            dependency.appendNode("version", version)
-        }
-    }
-}
-
-val managedVersions = mapOf(project.name to projectVersion) +
-    nativeJars.keys.associate { nativeArtifactId(it) to j2kVersion }
-
 publishing {
     repositories {
         maven {
@@ -467,29 +362,13 @@ publishing {
             from(components["java"])
             pom.describe(artifactId, Meta.DESCRIPTION)
         }
-        for ((platform, jar) in nativeJars) {
-            create<MavenPublication>("natives-$platform") {
-                artifactId = nativeArtifactId(platform)
-                version = j2kVersion
-                artifact(jar)
-                nativeDocumentation.forEach { artifact(it) }
-                pom.describe(artifactId, "J2K native library and license notices for $platform.")
-            }
-        }
-        create<MavenPublication>("bom") {
-            artifactId = "${project.name}-bom"
-            version = projectVersion
-            pom.describe(artifactId, "Compatible versions of the JPEG 2000 ImageIO Java and native artifacts.")
-            pom.packaging = "pom"
-            pom.withXml(BomDependencyManagement(Meta.GROUP, managedVersions))
-        }
     }
 }
 
 tasks.register("publishToStagingDirectory") {
     group = "publishing"
-    description = "Publishes the Java JAR, native resource JARs, and BOM to a local staging repository for JReleaser."
-    dependsOn("publishAllPublicationsToStagingDirectoryRepository")
+    description = "Publishes the ImageIO Java artifacts to a local staging repository for JReleaser."
+    dependsOn("publishMavenPublicationToStagingDirectoryRepository")
 }
 
 jreleaser {

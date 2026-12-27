@@ -7,147 +7,154 @@ or sRGB images without alpha. The reader preserves native sample precision for
 ordinary inputs and uses j2k's eight-bit sRGB conversion for supported embedded
 ICC profiles. ImageIO metadata objects are not exposed.
 
-## Build
+## Java dependency and native download
 
-Install Java 25, then run the Gradle wrapper from this directory:
+Use Java 25 and `com.dua3.imageio:jpeg2000-imageio:<project-version>`.
+This project publishes only the Java library. There is no native Maven
+dependency or BOM. Install the shared library separately for the **target**
+OS and architecture, using prebuilt binaries from the public
+[j2k releases](https://github.com/frames-sg/j2k/releases).
+
+With a POSIX shell (e.g. Git Bash on Windows) and Python 3.9 or newer:
 
 ```sh
-./gradlew build
+./download-j2k.sh                                           # latest release for this machine
+./download-j2k.sh --j2kversion 0.15.1                        # tested release for this machine
+./download-j2k.sh --os linux --arch x86_64                   # latest release for Linux x64
+./download-j2k.sh --os linux --arch all                      # all available Linux architectures
+./download-j2k.sh --os all --arch all                        # all available OS/architecture pairs
 ```
 
-Gradle downloads and checksums the upstream C packages pinned in
-`gradle/version.toml` and `build.gradle.kts`. It reuses archives in
-`build/j2k-downloads` that match their published SHA-256 checksums and warns
-before replacing a mismatched archive. Build outputs are in `build/libs`.
-Use `./gradlew jar` to build just the Java JAR without fetching native archives,
-or `./gradlew test` to test with only the matching host resource JAR. No Rust
-toolchain is needed.
+Omit either `--os` or `--arch` to use that part of the current platform. Use
+`macos`, `linux`, or `windows` for the OS; `aarch64` (`arm64`) and `x86_64`
+(`amd64`, `x64`) are the current release architectures. A selection with no
+published binaries prints a warning and leaves any existing files untouched.
+The script uses GitHub's latest release by default; pin `--j2kversion` for
+repeatable deployments. This wrapper was tested with j2k `0.15.1` and checks
+the C ABI version and required symbols when it loads the library.
 
-## Use
+The script verifies each archive against the SHA-256 published in GitHub's
+release metadata, then installs the shared library and upstream license
+notices in `bin/<platform>/` beside the script. On a download or verification
+error it exits nonzero and does not install the failed archive. Use a clean
+download directory when changing versions if you want to avoid retaining old
+notices or platforms no longer available in the selected release.
 
-Import `com.dua3.imageio:jpeg2000-imageio-bom` at the project release version,
-then declare dependencies on `jpeg2000-imageio` and the native resource JAR for
-the **runtime JVM's** OS and architecture. The BOM selects the compatible
-Java JAR (at this project's version) and native JARs (at the upstream j2k
-version). It does not install any of them on its own. The Java JAR does not
-pull in any native JARs transitively.
-
-| Runtime JVM | Native artifact (group `com.dua3.imageio`) | Native module |
+| Platform | `<platform>` | Shared library |
 | --- | --- | --- |
-| macOS ARM64 | `jpeg2000-imageio-natives-macos-aarch64` | `com.dua3.jpeg2000.imageio.natives.macos.aarch64` |
-| Windows x64 | `jpeg2000-imageio-natives-windows-x86_64` | `com.dua3.jpeg2000.imageio.natives.windows.x86_64` |
-| Linux x64 | `jpeg2000-imageio-natives-linux-x86_64` | `com.dua3.jpeg2000.imageio.natives.linux.x86_64` |
+| macOS ARM64 | `macos-aarch64` | `libj2k.1.dylib` |
+| Linux x64 | `linux-x86_64` | `libj2k.so.1` |
+| Linux ARM64 | `linux-aarch64` | `libj2k.so.1` |
+| Windows x64 | `windows-x86_64` | `j2k.dll` |
 
-On Windows ARM64 you can use an x64 JVM under emulation with the Windows x64
-JAR. No Linux ARM64 or Windows ARM64 JAR is published. For platform-specific
-distributions, include only the matching native JAR. For a shared classpath
-distribution, you can include multiple native JARs; the loader selects the one
-matching the running JVM.
+Upstream `0.15.1` has no macOS x64 or Windows ARM64 C package. On Windows
+ARM64, an x64 JVM under emulation can use the Windows x64 binary; select
+`--os windows --arch x86_64` explicitly.
+
+### Manual download and installation
+
+Alternatively, download the `j2k-c-<version>-<platform>` archive and its
+`.sha256` file from the upstream release, verify the archive, and extract the
+shared library from `lib/` (macOS and Linux) or `bin/` (Windows). Put the
+library (a regular file, not a symlink) and its licenses and notices in
+`bin/<platform>/` to use the examples. When packaging your own application,
+copy the downloaded files to one of the runtime locations below. Neither the
+archive nor its shared library belongs on the Java classpath or module path.
+
+**The loader does not hash binaries again.** Its trust boundary is the
+verified, protected installation. Keep installed files and directories
+writable only by trusted deployers, and deploy upgrades separately from a
+running JVM or Native Image process. On macOS, verify the upstream bytes
+*before* signing; re-signing changes the SHA-256. Under Hardened Runtime
+library validation, sign the embedded library with the app's own Team ID,
+then sign and notarize the full app or installer.
+
+### Runtime search order
+
+The first native operation searches these locations in order. Within each,
+`natives/<platform>/<library>` takes precedence over `<library>` directly
+in that directory:
+
+1. `jpackage` app content, inferred from the actual launcher executable:
+   `Contents/app` next to `Contents/MacOS` on macOS, `../lib/app` relative to
+   the launcher's `bin` directory on Linux, `app` beside the launcher on Windows.
+   The app content directory must contain the launcher's `jpackage` `.cfg` file.
+2. The directory of the actual process executable (e.g., a Native Image app).
+3. The directory containing the wrapper's file-backed JAR (or the fat JAR
+   containing the wrapper classes). For example, ship `app.jar` and
+   `natives/macos-aarch64/libj2k.1.dylib` in the same distribution directory.
+   If the wrapper is a separate JAR in `lib/`, put `natives/` inside `lib/`.
+   If the class loader does not expose a file-backed JAR, use an executable
+   location instead.
+
+The loader never consults `jpackage.app-path`, the current directory,
+arbitrary properties or environment path overrides, or Java's library path
+for the j2k library. It does not extract resources or download at runtime.
+If launching `jpackage` or Native Image from a shell, use the absolute
+launcher path so its location can be determined without the current directory.
+Missing candidates are recorded; an installed but unloadable candidate stops
+the search rather than hiding a broken installation. The failure is a
+`J2kNativeLoadException` with platform, filename, and probe diagnostics.
+Restart after repairing the installation.
+
+On the classpath, launch with `--enable-native-access=ALL-UNNAMED`. On the
+module path, resolve `com.dua3.jpeg2000.imageio` (e.g. with `--add-modules`)
+and pass `--enable-native-access=com.dua3.jpeg2000.imageio`. ImageIO discovers
+the providers in both cases. The Java JAR also includes the SPI and FFM
+reachability metadata for GraalVM Native Image.
 
 ### Gradle (Kotlin DSL)
 
 ```kotlin
-repositories {
-    mavenCentral()
-}
-
+repositories { mavenCentral() }
 dependencies {
-    implementation(platform("com.dua3.imageio:jpeg2000-imageio-bom:<project-version>"))
-    implementation("com.dua3.imageio:jpeg2000-imageio")
-    runtimeOnly("com.dua3.imageio:jpeg2000-imageio-natives-macos-aarch64")
+    implementation("com.dua3.imageio:jpeg2000-imageio:<project-version>")
 }
 ```
+
+The runnable [Gradle examples](examples/README.md) package the downloaded
+files from `bin/<platform>/` into the correct runtime layouts:
+
+- [Badass JLink and jpackage](examples/jlink-jpackage): put `natives/` in the
+  app content directory before signing or building the installer.
+- [GraalVM Native Build Tools](examples/native-image): ship `natives/` next
+  to the compiled executable. Do not embed the sidecar in the native image.
+- [Fat JAR](examples/fat-jar): merge ImageIO service descriptors, and ship
+  `natives/` next to the JAR rather than including native binary resources.
 
 ### Maven
 
-```xml
-<dependencyManagement>
-    <dependencies>
-        <dependency>
-            <groupId>com.dua3.imageio</groupId>
-            <artifactId>jpeg2000-imageio-bom</artifactId>
-            <version>${jpeg2000-imageio.version}</version>
-            <type>pom</type>
-            <scope>import</scope>
-        </dependency>
-    </dependencies>
-</dependencyManagement>
-<dependencies>
-    <dependency>
-        <groupId>com.dua3.imageio</groupId>
-        <artifactId>jpeg2000-imageio</artifactId>
-    </dependency>
-    <dependency>
-        <groupId>com.dua3.imageio</groupId>
-        <artifactId>jpeg2000-imageio-natives-macos-aarch64</artifactId>
-        <scope>runtime</scope>
-    </dependency>
-</dependencies>
-```
+Use `com.dua3.imageio:jpeg2000-imageio` as a normal Java dependency. In your
+packaging build, copy the downloaded `bin/<platform>/` files to
+`natives/<platform>/` in the chosen runtime layout; for example, use a
+Maven Assembly file set to put them next to the JAR under that path. For a
+shaded JAR, use Maven Shade's `ServicesResourceTransformer` and keep the
+sidecar outside the JAR.
 
-Set `jpeg2000-imageio.version` to the project release version in your POM's
-`properties`. Both examples select macOS ARM64; substitute the artifact for
-your target from the table above.
+### Parallel readers
 
-### Running the application
+Keep one ImageIO reader per caller; do not share a reader or decoder handle
+between concurrent operations. ImageIO discovery uses j2k's shared worker
+pool. To limit workers per decoder, create your own reader with
+`new Jpeg2000ReaderSpi(1).createReaderInstance()`. A value from `1` to `64`
+selects a dedicated native pool of that size; `0` selects the shared pool.
+Also cap concurrent PDF jobs to fit the total CPU budget. Dispose readers
+after use; the native library and its downcall handles live for the process
+lifetime. Native errors and warnings are reported via the Log4j 2 API.
 
-On the classpath, include the Java JAR, its dependencies, and the selected
-native JAR. Start Java with `--enable-native-access=ALL-UNNAMED`.
+## Build and publish
 
-On the module path, include the same JARs and explicitly resolve the Java and
-native modules. For example, for macOS ARM64, pass these JVM options:
+Run `./gradlew build` for the Java artifacts and tests that do not need j2k.
+After downloading the host library, run `./gradlew nativeTest` for the JVM
+codec integration tests, or `./gradlew nativeImageTest` for a Liberica NIK
+and C-toolchain round trip. Nothing compiles or downloads j2k during a Gradle
+build, and no Rust toolchain is needed.
 
-```text
---add-modules=com.dua3.jpeg2000.imageio,com.dua3.jpeg2000.imageio.natives.macos.aarch64
---enable-native-access=com.dua3.jpeg2000.imageio
-```
-
-ImageIO discovers the providers automatically in both cases:
-
-```java
-BufferedImage image = ImageIO.read(new File("input.jp2"));
-ImageIO.write(image, "JP2", new File("lossless.jp2"));
-```
-
-The plugin extracts the library for the running JVM's architecture to
-`java.io.tmpdir`, which must permit native library loading. Native error details
-are reported in `IIOException` and at `DEBUG` through the Log4j 2 API; native
-decode warning flags are logged at `WARN`. Applications choose the logging backend.
-
-## Native Image
-
-The Java JAR carries Native Image metadata for the j2k resources and FFM
-downcalls. Include the runtime target's resource JAR on the image build
-classpath. Native consumers can use the standard ImageIO API.
-
-Run `./gradlew nativeImageTest` on one of the distributed platforms with
-the C toolchain required by Liberica NIK. Gradle resolves the Java 25 NIK,
-builds a shared library from a separate consumer of the published JARs, and
-links it into a C test program. The test decodes an independent JPEG 2000
-codestream and checks every pixel before and after writing a lossless JP2.
-On macOS, the test supplies the AWT loader marker required by Liberica NIK.
-
-## Publishing
-
-Set a release version in `gradle/version.toml` before preparing a Maven Central
-release. Run `./gradlew build publishToStagingDirectory` to stage all publications
-under `build/staging-deploy/<project-version>`. For local consumption, point
-your build at that Maven repository or use `./gradlew publishToMavenLocal`.
-Snapshots can be staged locally. Central deployment is release-only. Start
-with an empty staging directory for the release. If the native artifacts for
-the pinned j2k version are already on Central, stage only the Java JAR and BOM:
-
-```sh
-./gradlew build publishMavenPublicationToStagingDirectoryRepository \
-    publishBomPublicationToStagingDirectoryRepository
-```
-
-Provide the Maven Central Portal token through `SONATYPE_USERNAME` and
-`SONATYPE_PASSWORD`. Set `JRELEASER_GPG_SECRET_KEY` to the ASCII-armored PGP
-private key and `JRELEASER_GPG_PASSPHRASE` to its passphrase. Publish the
-corresponding public key to a Maven Central–supported keyserver.
-
-Run `./gradlew --no-configuration-cache jreleaserDeploy --dryrun` to inspect
-the release bundle under `build/jreleaser`. Run
-`./gradlew --no-configuration-cache jreleaserDeploy` to publish the staged
-release to Maven Central.
+Stage the Java artifacts for Maven Central with
+`./gradlew build publishToStagingDirectory`. Start with an empty
+`build/staging-deploy/<project-version>` for each release. Set a release
+version in `gradle/version.toml`, provide `SONATYPE_USERNAME`,
+`SONATYPE_PASSWORD`, `JRELEASER_GPG_SECRET_KEY` (ASCII-armored), and
+`JRELEASER_GPG_PASSPHRASE`, and publish the public key to a Central-supported
+keyserver. Inspect with `./gradlew --no-configuration-cache jreleaserDeploy
+--dryrun` before running it without `--dryrun` to release.

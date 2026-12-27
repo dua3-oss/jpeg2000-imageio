@@ -1,8 +1,7 @@
 {
   "resources": [
-    {"glob": "META-INF/j2k/linux-*/libj2k.so.1"},
-    {"glob": "META-INF/j2k/macos-*/libj2k.1.dylib"},
-    {"glob": "META-INF/j2k/windows-*/j2k.dll"}
+    {"glob": "META-INF/services/javax.imageio.spi.ImageReaderSpi"},
+    {"glob": "META-INF/services/javax.imageio.spi.ImageWriterSpi"}
   ],
   "foreign": {
     "downcalls": [
