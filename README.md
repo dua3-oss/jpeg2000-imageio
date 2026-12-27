@@ -9,7 +9,7 @@ ICC profiles. ImageIO metadata objects are not exposed.
 
 ## Build
 
-Install JDK 25, then run the Gradle wrapper from this directory:
+Install Java, hen run the Gradle wrapper from this directory:
 
 ```sh
 ./gradlew build
@@ -34,6 +34,8 @@ same top-level directory). Include it with:
 
 ## Use
 
+The Maven artifact is `com.dua3.imageio:jpeg2000-imageio:<version>`.
+
 Put the JAR and its dependencies on the classpath or module path. ImageIO
 discovers the providers automatically. Enable native access for
 `com.dua3.jpeg2000.imageio` on the module path or `ALL-UNNAMED` on the
@@ -48,3 +50,20 @@ The plugin extracts the library for the running JVM's architecture to
 `java.io.tmpdir`, which must permit native library loading. Native error details
 are reported in `IIOException` and at `DEBUG` through the Log4j 2 API; native
 decode warning flags are logged at `WARN`. Applications choose the logging backend.
+
+## Publishing
+
+Set a release version in `gradle/version.toml` before preparing a Maven Central
+release. Run `./gradlew build publishToStagingDirectory` to stage the POM,
+library, sources, and Javadoc under `build/staging-deploy/<version>`.
+Snapshots can also be staged locally. Central deployment is release-only.
+
+Provide the Maven Central Portal token through `SONATYPE_USERNAME` and
+`SONATYPE_PASSWORD`. Set `JRELEASER_GPG_SECRET_KEY` to the ASCII-armored PGP
+private key and `JRELEASER_GPG_PASSPHRASE` to its passphrase. Publish the
+corresponding public key to a Maven Central–supported keyserver.
+
+Run `./gradlew --no-configuration-cache jreleaserDeploy --dryrun` to inspect
+the release bundle under `build/jreleaser`. Run
+`./gradlew --no-configuration-cache jreleaserDeploy` to publish the staged
+release to Maven Central.

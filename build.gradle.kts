@@ -1,5 +1,6 @@
 import com.dua3.cabe.processor.Configuration
 import org.gradle.internal.extensions.stdlib.toDefaultLowerCase
+import org.jreleaser.model.Active
 import java.io.OutputStream
 import java.net.URI
 import java.nio.file.Files
@@ -14,17 +15,32 @@ plugins {
     id("jvm-test-suite")
     id("maven-publish")
     id("version-catalog")
-    id("signing")
     id("idea")
     alias(libs.plugins.jdk)
     alias(libs.plugins.test.logger)
     alias(libs.plugins.spotbugs)
     alias(libs.plugins.cabe)
+    alias(libs.plugins.jreleaser)
 }
 
-group = "com.dua3.jpeg2000"
-version = libs.versions.projectVersion.get()
-description = "JPEG 2000 ImageIO library backed by j2k."
+object Meta {
+    const val GROUP = "com.dua3.imageio"
+    const val DESCRIPTION = "JPEG 2000 ImageIO library backed by j2k."
+    const val SCM = "https://github.com/dua3-oss/jpeg2000-imageio"
+    const val INCEPTION_YEAR = "2026"
+    const val LICENSE_NAME = "The Apache Software License, Version 2.0"
+    const val LICENSE_URL = "https://www.apache.org/licenses/LICENSE-2.0.txt"
+    const val DEVELOPER_ID = "axh"
+    const val DEVELOPER_NAME = "Axel Howind"
+    const val DEVELOPER_EMAIL = "axh@dua3.com"
+    const val ORGANIZATION_NAME = "dua3"
+    const val ORGANIZATION_URL = "https://www.dua3.com"
+}
+
+val projectVersion = libs.versions.projectVersion.get()
+group = Meta.GROUP
+version = projectVersion
+description = Meta.DESCRIPTION
 
 val jdkVersion = libs.versions.jdkVersion.get().toInt()
 
@@ -148,8 +164,8 @@ fun isDevelopmentVersion(versionString: String): Boolean {
     return markers.any { marker -> v.contains("-$marker") || v.contains(".$marker") }
 }
 
-val isReleaseVersion = !isDevelopmentVersion(project.version.toString())
-val isSnapshot = project.version.toString().toDefaultLowerCase().contains("snapshot")
+val isReleaseVersion = !isDevelopmentVersion(projectVersion)
+val isSnapshot = projectVersion.contains("snapshot", ignoreCase = true)
 
 jdk {
     version = rootProject.libs.versions.jdkVersion.get().toInt()
@@ -164,6 +180,12 @@ java {
 
     withJavadocJar()
     withSourcesJar()
+}
+
+tasks.withType<Jar>().configureEach {
+    from(layout.projectDirectory.file("LICENSE")) {
+        into("META-INF")
+    }
 }
 
 cabe {
@@ -220,14 +242,103 @@ tasks.named("prepareKotlinBuildScriptModel") {
     description = "Prepares the Kotlin build script model for IDE import."
 }
 
+val stagingDirectory = layout.buildDirectory.dir("staging-deploy/$projectVersion")
+
 publishing {
+    repositories {
+        maven {
+            name = "stagingDirectory"
+            url = stagingDirectory.get().asFile.toURI()
+        }
+    }
+
     publications {
         create<MavenPublication>("maven") {
             from(components["java"])
             pom {
                 name.set(project.name)
-                description.set(project.description)
+                description.set(Meta.DESCRIPTION)
+                url.set(Meta.SCM)
+                inceptionYear.set(Meta.INCEPTION_YEAR)
+
+                licenses {
+                    license {
+                        name.set(Meta.LICENSE_NAME)
+                        url.set(Meta.LICENSE_URL)
+                    }
+                }
+
+                developers {
+                    developer {
+                        id.set(Meta.DEVELOPER_ID)
+                        name.set(Meta.DEVELOPER_NAME)
+                        email.set(Meta.DEVELOPER_EMAIL)
+                        organization.set(Meta.ORGANIZATION_NAME)
+                        organizationUrl.set(Meta.ORGANIZATION_URL)
+                    }
+                }
+
+                scm {
+                    connection.set("scm:git:${Meta.SCM}")
+                    developerConnection.set("scm:git:${Meta.SCM}")
+                    url.set(Meta.SCM)
+                }
             }
         }
+    }
+}
+
+tasks.register("publishToStagingDirectory") {
+    group = "publishing"
+    description = "Publish the library to a local staging repository for JReleaser."
+    dependsOn("publishMavenPublicationToStagingDirectoryRepository")
+}
+
+jreleaser {
+    project {
+        name.set(rootProject.name)
+        version.set(projectVersion)
+        description.set(Meta.DESCRIPTION)
+        inceptionYear.set(Meta.INCEPTION_YEAR)
+        authors.set(listOf(Meta.DEVELOPER_NAME))
+        license.set("Apache-2.0")
+        links {
+            homepage.set(Meta.SCM)
+        }
+    }
+
+    release {
+        github {
+            repoOwner.set("dua3-oss")
+        }
+    }
+
+    signing {
+        active.set(Active.RELEASE)
+        pgp {
+            armored.set(true)
+        }
+    }
+
+    if (!isSnapshot) {
+        deploy {
+            maven {
+                mavenCentral {
+                    create("release-deploy") {
+                        active.set(Active.RELEASE)
+                        url.set("https://central.sonatype.com/api/v1/publisher")
+                        stagingRepository(stagingDirectory.get())
+                        username.set(providers.environmentVariable("SONATYPE_USERNAME"))
+                        password.set(providers.environmentVariable("SONATYPE_PASSWORD"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+if (isSnapshot) {
+    tasks.named("jreleaserDeploy") {
+        enabled = false
     }
 }
