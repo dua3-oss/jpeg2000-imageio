@@ -150,11 +150,24 @@ codec integration tests, or `./gradlew nativeImageTest` for a Liberica NIK
 and C-toolchain round trip. Nothing compiles or downloads j2k during a Gradle
 build, and no Rust toolchain is needed.
 
+GitHub CI builds on pushes to `main` and pull requests targeting `main`.
+It runs the JVM codec tests with the pinned upstream j2k binary on Linux
+(x64 and ARM64), Windows x64, and macOS ARM64. The native test libraries are
+not part of the Maven publication.
+
+To release, set `projectVersion` in `gradle/version.toml` to `X.Y.Z` and push
+a matching `vX.Y.Z` tag. After the build and tests pass, CI signs and publishes
+the staged Java artifacts to Maven Central. Configure these Actions secrets:
+
+- `SONATYPE_USERNAME` and `SONATYPE_PASSWORD`: a Maven Central Portal user
+  token for the `com.dua3.imageio` namespace.
+- `JRELEASER_GPG_PUBLIC_KEY` and `JRELEASER_GPG_SECRET_KEY`: the ASCII-armored
+  signing keys. Publish the public key to a Central-supported keyserver.
+- `JRELEASER_GPG_PASSPHRASE`: the signing key passphrase.
+
 Stage the Java artifacts for Maven Central with
 `./gradlew build publishToStagingDirectory`. Start with an empty
-`build/staging-deploy/<project-version>` for each release. Set a release
-version in `gradle/version.toml`, provide `SONATYPE_USERNAME`,
-`SONATYPE_PASSWORD`, `JRELEASER_GPG_SECRET_KEY` (ASCII-armored), and
-`JRELEASER_GPG_PASSPHRASE`, and publish the public key to a Central-supported
-keyserver. Inspect with `./gradlew --no-configuration-cache jreleaserDeploy
---dryrun` before running it without `--dryrun` to release.
+`build/staging-deploy/<project-version>` for each release. To publish locally
+instead of using CI, set the release version and export the same credentials.
+Inspect with `./gradlew --no-configuration-cache jreleaserDeploy --dryrun`
+before running it without `--dryrun` to release.
