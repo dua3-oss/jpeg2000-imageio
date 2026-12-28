@@ -1,5 +1,5 @@
 [versions]
-projectVersion = "0.1.0-SNAPSHOT"
+projectVersion = "0.1.0"
 jdkVersion = "25"
 j2k = "0.15.1"
 
