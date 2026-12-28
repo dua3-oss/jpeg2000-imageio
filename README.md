@@ -1,7 +1,5 @@
 # JPEG 2000 ImageIO
 
-**NOTE: This is in early development stage! No artifact have been released to Maven Central so far.**
-
 A Java 25 ImageIO plugin backed by the [j2k](https://github.com/frames-sg/j2k)
 C ABI through Java's Foreign Function & Memory API. It reads JP2, JPH, and
 raw JPEG 2000/HTJ2K codestreams and writes lossless JP2 from unsigned grayscale
@@ -121,8 +119,8 @@ files from `bin/<platform>/` into the correct runtime layouts:
   app content directory before signing or building the installer.
 - [GraalVM Native Build Tools](examples/native-image): ship `natives/` next
   to the compiled executable. Do not embed the sidecar in the native image.
-- [Fat JAR](examples/fat-jar): merge ImageIO service descriptors, and ship
-  `natives/` next to the JAR rather than including native binary resources.
+- [Fat JAR](examples/fat-jar): merge ImageIO service descriptors and ship
+  sidecars for macOS ARM64, Windows x64, and Linux x64 next to the JAR.
 
 ### Maven
 

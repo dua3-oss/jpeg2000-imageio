@@ -26,9 +26,9 @@ val shadowJar = tasks.named<ShadowJar>("shadowJar") {
 
 tasks.register<Sync>("packageFatJar") {
     group = "distribution"
-    description = "Packages the fat JAR with the downloaded J2K library and third-party notices."
-    dependsOn("stageJ2kNative")
+    description = "Packages the fat JAR with J2K sidecars for macOS ARM64, Windows x64 and Linux x64."
+    dependsOn("stageFatJarJ2kNatives")
     from(shadowJar.flatMap { it.archiveFile })
-    from(layout.buildDirectory.dir("staged-j2k"))
+    from(layout.buildDirectory.dir("staged-fat-jar-j2k"))
     into(layout.buildDirectory.dir("dist"))
 }

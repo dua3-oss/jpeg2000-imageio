@@ -6,8 +6,9 @@ SPI discovery, and compare every pixel. Success prints
 `JPEG 2000 ImageIO round trip OK`.
 
 Use Java 25 and Gradle 9.9.4 (or the producer's wrapper as shown below).
-Build on the OS and architecture you plan to distribute for, with a matching
-JDK and, for Native Image, a matching C toolchain. The host `<platform>` names
+For jpackage and Native Image, build on the OS and architecture you plan to
+distribute for, with a matching JDK and, for Native Image, a matching C
+toolchain. The host `<platform>` names
 the OS and architecture (for example, `macos-aarch64` or `linux-x86_64`). The
 library filename depends only on the OS; the selected J2K release must provide
 a native library for your platform.
@@ -38,8 +39,8 @@ shared library and upstream notices in `bin/<platform>/`. On Windows, run the
 download script in a Bash shell and use `gradlew.bat` in place of `./gradlew`
 when running Gradle from Command Prompt or PowerShell.
 
-Gradle copies the downloaded library into `natives/<platform>/` in each
-distribution and keeps the upstream notices alongside it in
+Gradle copies each selected library into `natives/<platform>/` and keeps
+the upstream notices alongside it in
 `natives/<platform>/notices/`. Gradle does not download, extract, or verify
 the native assets. Keep the shipped sidecar in a trusted installation
 directory; do not make the installation writable by untrusted users or
@@ -118,13 +119,18 @@ appropriate for how you ship it.
 ## Fat / uber JAR
 
 Shadow merges `META-INF/services/*`, including both ImageIO providers. The
-fat JAR does **not** contain the native library. From the producer root:
+fat JAR does **not** contain the native libraries. Its distribution requires
+and ships sidecars for macOS ARM64, Windows x64, and Linux x64 regardless of
+the build host. From the producer root:
 
 ```sh
+./download-j2k.sh --j2kversion 0.15.1 --os macos --arch aarch64
+./download-j2k.sh --j2kversion 0.15.1 --os windows --arch x86_64
+./download-j2k.sh --j2kversion 0.15.1 --os linux --arch x86_64
 ./gradlew -p examples/fat-jar packageFatJar
 java --enable-native-access=ALL-UNNAMED -Djava.awt.headless=true -jar examples/fat-jar/build/dist/jpeg2000-all.jar
 ```
 
-Ship the whole `build/dist` directory. The loader finds the sidecar under
+Ship the whole `build/dist` directory. The loader finds the matching sidecar under
 `natives/<platform>/` next to the JAR, relative to the wrapper's code source,
 not the process working directory.
