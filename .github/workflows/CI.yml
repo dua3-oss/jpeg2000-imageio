@@ -79,6 +79,7 @@ jobs:
     name: Publish to Maven Central
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [ build, test-native ]
+    environment: maven-central-release
     runs-on: ubuntu-latest
     steps:
       - name: Checkout release tag
