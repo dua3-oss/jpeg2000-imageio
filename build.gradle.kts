@@ -9,6 +9,7 @@ import org.gradle.nativeplatform.platform.internal.DefaultNativePlatform
 import org.gradle.process.ExecOperations
 import org.gradle.work.DisableCachingByDefault
 import org.jreleaser.model.Active
+import org.jreleaser.model.Signing
 import java.nio.file.Files
 import java.time.Duration
 import javax.inject.Inject
@@ -393,7 +394,15 @@ jreleaser {
     signing {
         active.set(Active.RELEASE)
         pgp {
+            mode.set(Signing.Mode.COMMAND)
             armored.set(true)
+            passphrase.set(providers.environmentVariable("SIGNING_PASSWORD"))
+            verify.set(true)
+            command {
+                homeDir.set(providers.environmentVariable("JRELEASER_GPG_HOME"))
+                keyName.set(providers.environmentVariable("SIGNING_KEY_ID"))
+                defaultKeyring.set(true)
+            }
         }
     }
 

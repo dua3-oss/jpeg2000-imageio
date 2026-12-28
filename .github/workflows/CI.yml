@@ -110,17 +110,34 @@ jobs:
           name: staging-deploy
           path: build/staging-deploy
 
+      - name: Import signing key
+        env:
+          SIGNING_SECRET_KEY: ${{ secrets.SIGNING_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$SIGNING_SECRET_KEY" ]]; then
+            echo '::error::Set the SIGNING_SECRET_KEY GitHub Actions secret before publishing.'
+            exit 1
+          fi
+          GNUPGHOME=$(mktemp -d "$RUNNER_TEMP/gnupg.XXXXXXXX")
+          export GNUPGHOME
+          gpg --batch --import <<< "$SIGNING_SECRET_KEY"
+          signing_key_id=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" && !seen++ { print $10 }')
+          if [[ -z "$signing_key_id" ]]; then
+            echo '::error::No GPG secret key was imported.'
+            exit 1
+          fi
+          printf 'JRELEASER_GPG_HOME=%s\nSIGNING_KEY_ID=%s\n' "$GNUPGHOME" "$signing_key_id" >> "$GITHUB_ENV"
+
       - name: Deploy staged artifacts with JReleaser
         env:
           JRELEASER_GITHUB_TOKEN: ${{ github.token }}
           JRELEASER_MAVENCENTRAL_STAGE: FULL
-          JRELEASER_GPG_PUBLIC_KEY: ${{ secrets.JRELEASER_GPG_PUBLIC_KEY }}
-          JRELEASER_GPG_SECRET_KEY: ${{ secrets.JRELEASER_GPG_SECRET_KEY }}
-          JRELEASER_GPG_PASSPHRASE: ${{ secrets.JRELEASER_GPG_PASSPHRASE }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
           SONATYPE_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
           SONATYPE_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
         run: |
-          for secret in SONATYPE_USERNAME SONATYPE_PASSWORD JRELEASER_GPG_PUBLIC_KEY JRELEASER_GPG_SECRET_KEY JRELEASER_GPG_PASSPHRASE; do
+          for secret in SONATYPE_USERNAME SONATYPE_PASSWORD SIGNING_PASSWORD; do
             if [[ -z "${!secret}" ]]; then
               echo "::error::Set the $secret GitHub Actions secret before publishing."
               exit 1

@@ -161,13 +161,20 @@ the staged Java artifacts to Maven Central. Configure these Actions secrets:
 
 - `SONATYPE_USERNAME` and `SONATYPE_PASSWORD`: a Maven Central Portal user
   token for the `com.dua3.imageio` namespace.
-- `JRELEASER_GPG_PUBLIC_KEY` and `JRELEASER_GPG_SECRET_KEY`: the ASCII-armored
-  signing keys. Publish the public key to a Central-supported keyserver.
-- `JRELEASER_GPG_PASSPHRASE`: the signing key passphrase.
+- `SIGNING_SECRET_KEY`: the ASCII-armored GPG private key.
+- `SIGNING_PASSWORD`: the signing key passphrase.
+
+These are the same signing secrets as in `utility`. CI imports the private key
+into a temporary GPG keyring, which also provides the public key for signature
+verification. No separate public-key secret is needed, but the public key must
+still be published to a Maven Central-supported keyserver.
 
 Stage the Java artifacts for Maven Central with
 `./gradlew build publishToStagingDirectory`. Start with an empty
 `build/staging-deploy/<project-version>` for each release. To publish locally
-instead of using CI, set the release version and export the same credentials.
+instead of using CI, import the signing key with `gpg --import` and export
+`SIGNING_KEY_ID` (the key fingerprint), `SIGNING_PASSWORD`, and the Sonatype
+credentials. Export `JRELEASER_GPG_HOME` if you imported the key into a
+non-default GPG home.
 Inspect with `./gradlew --no-configuration-cache jreleaserDeploy --dryrun`
 before running it without `--dryrun` to release.
